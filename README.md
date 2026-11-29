@@ -59,8 +59,9 @@ docker compose up --build
 chrome://extensions → デベロッパーモード → パッケージ化されていない拡張機能を読み込む → browser-extension/ を選ぶ
 ```
 
-"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
-  --remote-debugging-port=9222 --user-data-dir="$HOME/.pickup-chrome"
+```bash
+./scripts/spider-chrome.sh   # spider 用の Chrome（リモートデバッグ付き・専用プロファイル）を起動する
+```
 
 拡張の詳細は `browser-extension/README.md` を参照。クレジットカードは「ブラウザで」を選べない（確認画面まで自動で進めないため）。
 
@@ -99,9 +100,10 @@ chrome://extensions → デベロッパーモード → パッケージ化され
 3. ターミナルから、リモートデバッグ付きで起動する（このターミナルは開いたままにする）
 
    ```bash
-   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
-     --remote-debugging-port=9222 --user-data-dir="$HOME/.pickup-chrome"
+   ./scripts/spider-chrome.sh
    ```
+
+   すでに起動していれば（9222番が応答すれば）、何もせずに終わる。
 
    別のターミナルで `curl http://localhost:9222/json/version` を実行し、JSON が返れば起動できている。
 4. 初回だけ、**この Chrome で** `chrome://extensions` → デベロッパーモード → パッケージ化されていない拡張機能を読み込む → `browser-extension/` を選ぶ（専用プロファイルに保存されるので、2回目からは不要）
@@ -109,7 +111,7 @@ chrome://extensions → デベロッパーモード → パッケージ化され
 
 - 結果は `docker compose logs backend` で確認する（成功: 「確認画面に同意チェックを入れた」、失敗: 「同意チェックの自動入力に失敗した」と理由）。
 - Chrome 136 以降は、既定のプロファイル（普段使いの Chrome）ではリモートデバッグが効かない（セキュリティ対策）。そのため `--user-data-dir` で専用のプロファイルを指定する。
-- 起動した後は、普段の Chrome を一緒に開いてよい。プロファイル（Cookie・ログイン・拡張）は別で、拡張と同意チェックが触るのは手順3の Chrome だけ。Dock にアイコンが2つ並ぶので、確認画面は手順3の Chrome で操作する。手順3の Chrome（とターミナル）を閉じると、引き継ぎと同意チェックは動かない。
+- 起動した後は、普段の Chrome を一緒に開いてよい。プロファイル（Cookie・ログイン・拡張）は別で、拡張と同意チェックが触るのは手順3の Chrome だけ。普段の Chrome は `./scripts/normal-chrome.sh` で開く（中身は `open -na "Google Chrome"`。`-n` が無いと手順3の Chrome が前に出るだけ）。Dock にアイコンが2つ並ぶので、確認画面は手順3の Chrome で操作する。手順3の Chrome（とターミナル）を閉じると、引き継ぎと同意チェックは動かない。
 - 普段の Chrome で同じアカウントのまま dollyteria にログインすると、サイトの仕様によっては片方のログインが切れるかもしれない（未確認）。21時の前後は、普段の Chrome でこのサイトを開かないほうが安全。
 - macOS の Docker Desktop が前提（コンテナから `host.docker.internal` でホストに届く）。
 - 手動で動かすスクリプト `backend/global_utils/playwright_sample.py` も残している（常駐して、開いた確認画面を処理する）。

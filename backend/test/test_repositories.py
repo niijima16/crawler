@@ -227,6 +227,19 @@ async def test_notifications_are_listed_newest_first_with_a_limit(repos: Repos) 
     assert [n.id for n in await repos.notifications.list_all(limit=2)] == ["n3", "n2"]
 
 
+async def test_a_notification_keeps_the_encrypted_handoff(repos: Repos) -> None:
+    note = _note("n1", 1).model_copy(
+        update={"kind": "handoff_ready", "product_id": 7, "handoff_secret": "token-abc"}
+    )
+    await repos.notifications.add(note)
+    await repos.notifications.add(_note("n2", 2))
+
+    listed = {n.id: n for n in await repos.notifications.list_all()}
+    assert listed["n1"].handoff_secret == "token-abc"
+    assert listed["n1"].kind == "handoff_ready"
+    assert listed["n2"].handoff_secret is None
+
+
 async def test_notifications_can_be_marked_read(repos: Repos) -> None:
     await repos.notifications.add(_note("n1", 1))
     await repos.notifications.add(_note("n2", 2, read=True))

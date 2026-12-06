@@ -1,6 +1,13 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { NOTE_NEW_ARRIVAL, NOTE_PURCHASED, NOTE_REJECTED, STATUS } from "../test-data";
+import {
+  NOTE_HANDOFF_FAILED,
+  NOTE_HANDOFF_READY,
+  NOTE_NEW_ARRIVAL,
+  NOTE_PURCHASED,
+  NOTE_REJECTED,
+  STATUS,
+} from "../test-data";
 import { json, mockApi } from "../test-utils";
 import { AutoPurchaseTab } from "./AutoPurchaseTab";
 
@@ -10,7 +17,6 @@ const NOW = new Date("2026-11-22T11:00:00Z");
 function setup(props: Partial<Parameters<typeof AutoPurchaseTab>[0]> = {}) {
   const onChanged = vi.fn();
   const onOpenConfirmation = vi.fn();
-  const onAutoOpenChange = vi.fn();
   render(
     <AutoPurchaseTab
       status={STATUS}
@@ -18,15 +24,12 @@ function setup(props: Partial<Parameters<typeof AutoPurchaseTab>[0]> = {}) {
       now={NOW}
       onChanged={onChanged}
       onOpenConfirmation={onOpenConfirmation}
-      autoOpen={false}
-      onAutoOpenChange={onAutoOpenChange}
       {...props}
     />,
   );
   return {
     onChanged,
     onOpenConfirmation,
-    onAutoOpenChange,
     tab: screen.getByRole("region", { name: "自動" }),
   };
 }
@@ -40,20 +43,20 @@ describe("AutoPurchaseTab", () => {
     expect(screen.getByText("自動: 新着: X の確認画面を開きました")).toBeInTheDocument();
   });
 
-  it("cannot open a confirmation by hand while an auto handoff runs", () => {
-    setup({ manualBlocked: true, notifications: { unread: 1, items: [NOTE_NEW_ARRIVAL] } });
+  it("explains that the worker advances new arrivals and has no switch", () => {
+    const { tab } = setup();
 
-    expect(screen.getByRole("button", { name: "確認画面を開く" })).toBeDisabled();
+    expect(tab).toHaveTextContent("ワーカーが見つけしだい確認画面まで進めます");
+    expect(tab).toHaveTextContent("この画面を開いたままにしてください");
+    expect(
+      screen.queryByRole("switch", { name: "新着通知で自動で確認画面を開く" }),
+    ).not.toBeInTheDocument();
   });
 
-  it("has a switch to open the confirmation automatically on new arrivals", async () => {
-    const { onAutoOpenChange } = setup();
+  it("does not offer 確認画面を開く on handoff results", () => {
+    setup({ notifications: { unread: 2, items: [NOTE_HANDOFF_READY, NOTE_HANDOFF_FAILED] } });
 
-    const toggle = screen.getByRole("switch", { name: "新着通知で自動で確認画面を開く" });
-    expect(toggle).not.toBeChecked();
-    await user.click(toggle);
-
-    expect(onAutoOpenChange).toHaveBeenCalledWith(true);
+    expect(screen.queryByRole("button", { name: "確認画面を開く" })).not.toBeInTheDocument();
   });
 
   it("shows the time until the nightly check, the worker and the order permission", () => {

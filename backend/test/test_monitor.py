@@ -1,10 +1,12 @@
 import asyncio
+from collections.abc import Coroutine
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from cryptography.fernet import Fernet
 
-from spider.application.monitor import MonitorDeps, check_tick, nightly_check
+from spider.application.monitor import MonitorDeps, SessionPool, check_tick, nightly_check
 from spider.application.ports import LoginFailed, UpstreamError
 from spider.application.preview import CheckoutParsers, PreviewConfig
 from spider.application.retry import PreviewRuntime
@@ -66,6 +68,7 @@ class Env:
         self.key = Fernet.generate_key().decode()
         self.box = FernetSecretBox(self.key)
         self.counter = 0
+        self.spawned: list[Coroutine[Any, Any, None]] = []
         self.ptime = FakeTime()
         self.deps = MonitorDeps(
             favorites=self.repos.favorites,
@@ -93,6 +96,9 @@ class Env:
             extract_product_ids=extract_product_ids,
             extract_category_ids=extract_breadcrumb_category_ids,
             new_id=self._next_id,
+            consent_assistant=None,
+            spawn=self.spawned.append,
+            sessions=SessionPool(),
         )
 
     def _next_id(self) -> str:

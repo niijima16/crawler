@@ -877,6 +877,56 @@ def test_notifications_include_product_and_payment_for_new_arrivals() -> None:
     assert item["product_id"] == 807736 and item["payment_method"] == "8"
 
 
+def test_handoff_notifications_carry_the_decrypted_session_but_not_the_secret() -> None:
+    repos = MemoryRepos()
+    deps = _deps(Factory(), repos=repos)
+    secret = deps.favorite_deps.secret_box.encrypt("sess-xyz")
+    note = Notification(
+        id="n1",
+        favorite_id="k1",
+        kind="handoff_ready",
+        message="確認画面まで進めました",
+        created_at=datetime(2026, 11, 23, tzinfo=UTC),
+        read=False,
+        product_id=807736,
+        payment_method="8",
+        handoff_secret=secret,
+    )
+    with TestClient(create_app(deps)) as client:
+        asyncio.run(repos.notifications.add(note))
+        asyncio.run(repos.notifications.add(_note("n2")))
+        items = client.get("/api/notifications").json()["items"]
+
+    by_id = {item["id"]: item for item in items}
+    assert by_id["n1"]["handoff"] == {
+        "cookie_name": "PHPSESSID",
+        "cookie_value": "sess-xyz",
+        "confirm_url": "https://www.dollyteria.com/cart/confirm",
+    }
+    assert by_id["n2"]["handoff"] is None
+    assert all("handoff_secret" not in item for item in items)
+    assert secret not in str(items)
+
+
+def test_a_handoff_that_cannot_be_decrypted_is_listed_without_the_session() -> None:
+    repos = MemoryRepos()
+    note = Notification(
+        id="n1",
+        favorite_id="k1",
+        kind="handoff_ready",
+        message="確認画面まで進めました",
+        created_at=datetime(2026, 11, 23, tzinfo=UTC),
+        read=False,
+        handoff_secret="not-a-valid-token",
+    )
+    with TestClient(create_app(_deps(Factory(), repos=repos))) as client:
+        asyncio.run(repos.notifications.add(note))
+        response = client.get("/api/notifications")
+
+    assert response.status_code == 200
+    assert response.json()["items"][0]["handoff"] is None
+
+
 def _note(nid: str) -> Notification:
     return Notification(
         id=nid,
@@ -956,17 +1006,6 @@ def _stream(site: FakeSite, **extra: str) -> str:
         )
     text: str = response.text
     return text
-
-
-def test_auto_stream_keeps_retrying_the_failed_step_past_the_normal_deadline() -> None:
-    site = FakeSite(
-        hook=_busy_confirm(100)
-    )  # 0.5秒×100 = 50秒（テストの通常の制限時間 30秒を超える）
-
-    text = _stream(site, auto="true")
-
-    assert "event: done" in text
-    assert len(site.requests("LOGIN", "login")) == 1  # ログインからやり直していない
 
 
 def test_manual_stream_still_times_out_on_the_normal_deadline() -> None:

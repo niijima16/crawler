@@ -82,6 +82,7 @@ export const NOTE_REJECTED: AppNotification = {
   message: "サイトの reCAPTCHA により注文は受理されませんでした（注文は作られていません）: SD/豆本",
   created_at: "2026-11-22T12:00:00Z",
   read: false,
+  handoff: null,
 };
 
 export const NOTE_PURCHASED: AppNotification = {
@@ -93,6 +94,7 @@ export const NOTE_PURCHASED: AppNotification = {
   message: "注文が確定しました（受注番号 96301）: SD16/OF:靴",
   created_at: "2026-11-21T05:12:00Z",
   read: true,
+  handoff: null,
 };
 
 export const GENRES: Genre[] = [
@@ -131,4 +133,33 @@ export const NOTE_NEW_ARRIVAL: AppNotification = {
   message: "新着あり: SD/豆本 新商品（2,200円・キーワード「豆本」）",
   created_at: "2026-11-23T21:00:00Z",
   read: false,
+  handoff: null,
+};
+
+export const NOTE_HANDOFF_READY: AppNotification = {
+  id: "n4",
+  favorite_id: "k1",
+  kind: "handoff_ready",
+  product_id: 815572,
+  payment_method: "8",
+  message: "確認画面まで進めました: SD/豆本 新商品（2,200円）",
+  created_at: "2026-11-23T21:00:02Z",
+  read: false,
+  handoff: {
+    cookie_name: "PHPSESSID",
+    cookie_value: "sess-xyz",
+    confirm_url: "https://www.dollyteria.com/cart/confirm",
+  },
+};
+
+export const NOTE_HANDOFF_FAILED: AppNotification = {
+  id: "n5",
+  favorite_id: "k1",
+  kind: "handoff_failed",
+  product_id: 815573,
+  payment_method: "8",
+  message: "確認画面まで進められませんでした（売り切れ）: SD/豆本 別商品（2,200円）",
+  created_at: "2026-11-23T21:00:03Z",
+  read: false,
+  handoff: null,
 };

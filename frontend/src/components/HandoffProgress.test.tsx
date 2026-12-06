@@ -90,36 +90,7 @@ it("tells the user to install the extension when it is missing", () => {
   expect(region).toHaveTextContent("拡張機能を入れると");
 });
 
-function setupAuto() {
-  const onError = vi.fn();
-  render(
-    <HandoffProgress
-      accountId="a1"
-      productId={815572}
-      paymentMethod="8"
-      extensionInstalled
-      onReady={vi.fn()}
-      onClose={vi.fn()}
-      auto
-      onError={onError}
-    />,
-  );
-  const source = FakeEventSource.last as FakeEventSource;
-  return { source, onError };
-}
-
-it("asks the server to persist (auto=true) only for an auto handoff", () => {
-  const { source } = setupAuto();
-  expect(source.url).toContain("auto=true");
-});
-
-it("does not add auto for a manual handoff", () => {
+it("does not ask the server for an auto handoff", () => {
   const { source } = setup();
   expect(source.url).not.toContain("auto=");
-});
-
-it("tells the parent why the handoff failed", () => {
-  const { source, onError } = setupAuto();
-  act(() => source.emit("error", { reason: "timeout" }));
-  expect(onError).toHaveBeenCalledWith("timeout");
 });

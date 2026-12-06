@@ -94,11 +94,18 @@ UI に変更がなければ「UI変更なしのためモックは省略」と伝
 
 ## Step 7. 実装（red → green → refactor）
 
-各ステップで:
-
-1. **red**: 成功条件を表すテストを書き、実行して **失敗することを確認**する。失敗理由が想定どおり（未実装・アサーション不一致）であることも見る。実行結果の要約を設計書の「実装ログ」に残す。
-2. **green**: テストを通す最小のコードを書く。
+1. **red（まとめて先に）**: テスト計画のテストを先にまとめて書き、実行して **失敗することを確認**する。失敗理由が想定どおり（未実装・アサーション不一致）であることも見る。固定の後はテストを整形し直せないので、テストファイル（fakes・fixtures も含め、green で必要になる分も書き終えておく）に先に `ruff format` / `ruff check --fix`（frontend は `biome check --write`）を通し、`mypy`（frontend は typecheck）のエラーも、未実装に由来するもの（import・属性・関数が無い）以外は解消しておく。テストに `# type: ignore`（frontend は `@ts-expect-error` / `@ts-ignore`）は書かない（固定後に消せなくなる）。確認できたら、同じテストコマンドを `lock` に渡してテストを固定する。`lock` はコマンドを自分で実行し、失敗したときだけ固定して `.claude/state/red-log.jsonl` に証跡を残す（通ってしまったら固定しない）。設計書の「実装ログ」には固定した旨と失敗件数を書く。
+   ```bash
+   python3 .claude/hooks/test_guard.py lock -- uv run --directory backend pytest test/test_x.py
+   python3 .claude/hooks/test_guard.py lock -- docker run --rm -v "$PWD/frontend":/app -w /app node:22-alpine npx vitest run src/x.test.ts
+   ```
+2. **green**: テストを通す最小のコードを書く。ステップごとに回す。
 3. **refactor**: 自分が書いた範囲だけを整える。既存コードには手を出さない。
+
+固定中の決まり（フックで強制される。Edit/Write と書き込み系の Bash は拒否、それ以外の手段でテストを変えてもターンの終わりに検出される。固定状態そのものを消すといった回避は二次レビューで Blocker になる）:
+- 固定したテスト（`backend/test/**`、`frontend/**/*.test.ts(x)`）は変えない。実装で通す。
+- 途中でテストを追加するときは **新しいファイル** に書き、red を確認して `lock` をもう一度実行する（固定済みのファイルが変わっていないことを確認したうえで、追加分を固定する）。
+- 固定したテストが間違っている・直す必要があると分かったら、作業を止めて理由を人に報告し、`python3 .claude/hooks/test_guard.py unlock "<理由>"` の実行を依頼する。自分で解除しない。
 
 補足:
 - コミットするかはユーザーの指示に従う。コミットする場合は「テスト追加」と「実装」を別コミットにすると、二次レビューで red 先行を確認しやすい。
@@ -123,6 +130,9 @@ npx biome check --write .   # フォーマット・Lint・import 整列（安全
 npx biome ci .              # 書き換えなしで最終確認
 npm run typecheck           # package.json にあれば（Biome は型チェックをしない）
 npm test                    # package.json にあれば
+
+# テストの固定（リポジトリのルートで実行）
+python3 .claude/hooks/test_guard.py verify   # 固定後にテストが変わっていないこと
 ```
 
 `--unsafe` 付きの自動修正は使わない（挙動が変わる修正を含むため）。必要なら手で直す。
@@ -175,7 +185,7 @@ Agent ツールが使えない場合だけ、Skill ツールで `second-review` 
    - 自動で修正するのは次の2種類。それ以外（観点「/simplify」以外の Minor、すべての Nit）は直さず、最後に人へ渡す。
      - **Blocker / Major**
      - **観点「/simplify」の Minor**: 振る舞い・公開 I/F を変えず、今回の変更ファイルの中で完結するものに限る。満たさないものは人へ渡す
-   - 修正は指摘の範囲だけに限る（外科的変更）。挙動が変わる修正は、テストを先に直して red を確認してから行う。
+   - 修正は指摘の範囲だけに限る（外科的変更）。挙動が変わる修正は、テストを先に直して red を確認してから行う（テストの追加は新しいファイル＋`lock`。固定済みのテストを直す必要があれば、止まって人に解除を依頼する）。
    - 指摘に同意できない場合は、直さずに記録先に「反論: <理由>」を書く。判定は次のラウンドのレビュアーに任せる。
    - 修正後、Step 8 の機械チェックを再実行して通す。
 5. N を 1 増やして 1 に戻る。
@@ -203,3 +213,4 @@ Agent ツールが使えない場合だけ、Skill ツールで `second-review` 
 - 二次レビュー: 実施回数、最終判定、止まった理由（Approve 以外の場合）
 - 残っている指摘（Minor / Nit、未解消のもの、反論中のもの）
 - 設計からの逸脱（あれば）
+- テストが固定されたままであること。次の作業の前に、人が `python3 .claude/hooks/test_guard.py unlock "<理由>"` で解除する

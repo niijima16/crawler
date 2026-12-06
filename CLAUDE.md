@@ -58,6 +58,7 @@ API はすべて `/api` 配下（`GET /api/healthz` がヘルスチェック）�
 - テストは実サイトにアクセスしない。記録済みレスポンスやフィクスチャを使う。時刻・乱数は固定する。
 - リポジトリの契約テストは、`DYNAMODB_ENDPOINT` を設定すると DynamoDB Local でも実行される（例: `docker run -d -p 8001:8000 amazon/dynamodb-local -jar DynamoDBLocal.jar -inMemory` → `DYNAMODB_ENDPOINT=http://localhost:8001 uv run pytest`。`127.0.0.1` ではなく `localhost` を使う）。設定しなければメモリ上のフェイクだけで実行される。
 - モックはレイヤー境界（ポート）だけに使う。
+- red を確認したら `python3 .claude/hooks/test_guard.py lock -- <テストコマンド>` でテストを固定する（失敗したときだけ固定し、証跡を `.claude/state/red-log.jsonl` に残す）。固定中のテストの変更はフック（`.claude/settings.json`）が拒否する。解除は人が `python3 .claude/hooks/test_guard.py unlock "<理由>"` で行う。
 
 ## チェックコマンド
 

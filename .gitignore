@@ -1,4 +1,6 @@
 /docs
+# テストの固定状態と red の証跡（ローカルのみ）
+.claude/state/
 # Python
 __pycache__/
 *.pyc

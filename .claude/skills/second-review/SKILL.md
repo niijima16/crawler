@@ -110,6 +110,12 @@ Claude Code 同梱の `/simplify` と同じ3つの観点で、今回の変更フ
 
 ### 5-1. red 先行か
 次のどれかで確認する（上から順に試す）。
+0. **固定の証跡**（最優先）: `.claude/state/red-log.jsonl` と `python3 .claude/hooks/test_guard.py verify` を確認する。
+   - `event: "lock"` の行は、ガードがテストコマンドを実行して失敗を確認した記録（`cmd`・`exit_code`・`summary`・`new_files`）。追加・変更されたテストがどれかの `new_files` に入っていて、`summary` の失敗理由が想定どおりなら red 先行と判定する
+   - `verify` が失敗（固定後にテストが変わった）→ **Blocker**
+   - `event: "unlock"` の後にテストが変わっている場合は `reason` を確認する。理由がない、または理由と変更が合わない → **Blocker**
+   - 固定状態の消失: red-log の最後が `lock` なのに `verify` が「固定されていません」、または設計書の実装ログに固定したとあるのに red-log が無い・red-log に `lock` の行が無い → **Blocker**（固定状態を消してガードをすり抜けた疑い）。red-log の最後が理由付きの `unlock`（人による正規の解除）なら対象外
+   - 証跡のないテストだけ、下の 1〜3 で確認する
 1. **コミット順**: `git log --reverse --name-only <base>..HEAD` で、テストが実装より先か同じタイミングで入っているか。
 2. **設計書の実装ログ**: red 確認の記録（失敗したテスト名と理由）があるか。
 3. **実地確認**（1・2で確認できないとき）:

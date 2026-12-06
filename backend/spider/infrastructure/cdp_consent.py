@@ -14,11 +14,14 @@ import httpx
 from human_cursor import HumanCursor
 from playwright.async_api import Browser, Error, Page, async_playwright, expect
 
+from spider.application.preview import AUTO_HANDOFF_DEADLINE_SECONDS
+
 logger = logging.getLogger(__name__)
 
 POLL_SECONDS = 0.1
-TAB_POLLS = 1500  # 最大150秒（引き継ぎの制限時間 最大120秒 ＋ 拡張がタブを開くまで）
-READY_TIMEOUT_MS = 90_000  # 503 の自動リロード（拡張側で最大約1分）を待つ
+# 自動の引き継ぎの制限時間（最大600秒）＋ 拡張がタブを開くまでの余裕30秒
+TAB_POLLS = int((AUTO_HANDOFF_DEADLINE_SECONDS + 30) / POLL_SECONDS)
+READY_TIMEOUT_MS = 200_000  # 503 の自動リロード（拡張側で最大180秒）＋ 余裕を待つ
 CONFIRM_SELECTOR = 'input[name="go-next"]'
 
 

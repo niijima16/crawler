@@ -11,8 +11,6 @@ NotificationKind = Literal[
     "account_stopped",
     "submit_disabled",
     "new_arrival",
-    "handoff_ready",
-    "handoff_failed",
 ]
 
 
@@ -37,4 +35,3 @@ class Notification(BaseModel):
     read: bool
     product_id: int | None = None
     payment_method: str | None = None
-    handoff_secret: str | None = None  # 確認画面のセッション Cookie（暗号化済み）

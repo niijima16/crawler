@@ -249,8 +249,6 @@ class DynamoNotifications:
             item["product_id"] = notification.product_id
         if notification.payment_method is not None:
             item["payment_method"] = notification.payment_method
-        if notification.handoff_secret is not None:
-            item["handoff_secret"] = notification.handoff_secret
         await asyncio.to_thread(self._table.put_item, Item=item)
 
     async def list_all(self, limit: int = 50) -> list[Notification]:
@@ -270,7 +268,6 @@ class DynamoNotifications:
                 read=bool(i["read"]),
                 product_id=int(i["product_id"]) if i.get("product_id") is not None else None,
                 payment_method=i.get("payment_method"),
-                handoff_secret=i.get("handoff_secret"),
             )
             for i in response["Items"]
         ]
@@ -442,41 +439,6 @@ class DynamoKeywordFavorites:
     async def delete_for_account(self, account_id: str) -> None:
         for favorite in await self.list_all(account_id):
             await self.delete(favorite.id)
-
-    async def claim_product(self, favorite_id: str, product_id: int) -> bool:
-        if not favorite_id:
-            return False
-        try:
-            await asyncio.to_thread(
-                self._table.update_item,
-                Key={"id": favorite_id},
-                UpdateExpression="ADD seen_product_ids :p",
-                ConditionExpression=(
-                    "attribute_not_exists(seen_product_ids) OR NOT contains(seen_product_ids, :pid)"
-                ),
-                ExpressionAttributeValues={":p": {product_id}, ":pid": product_id},
-            )
-        except ClientError as error:
-            if _condition_failed(error):
-                return False
-            raise
-        return True
-
-    async def release_product(self, favorite_id: str, product_id: int) -> None:
-        await asyncio.to_thread(
-            self._table.update_item,
-            Key={"id": favorite_id},
-            UpdateExpression="DELETE seen_product_ids :p",
-            ExpressionAttributeValues={":p": {product_id}},
-        )
-
-    async def bump_new_arrival(self, favorite_id: str) -> None:
-        await asyncio.to_thread(
-            self._table.update_item,
-            Key={"id": favorite_id},
-            UpdateExpression="SET new_arrival_count = new_arrival_count + :one",
-            ExpressionAttributeValues={":one": 1},
-        )
 
 
 class DynamoRepositories(NamedTuple):

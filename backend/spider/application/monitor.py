@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from functools import partial
 from typing import Any, NamedTuple
 
+from spider.application.keyword_results import KeywordMemory
 from spider.application.ports import (
     AccountRepository,
     Clock,
@@ -43,7 +44,7 @@ from spider.application.schedule import BURST_INTERVAL_SECONDS
 from spider.application.use_cases import SITE, ProductNotFound
 from spider.domain.account import Notification, NotificationKind
 from spider.domain.favorite import Favorite, FavoriteState
-from spider.domain.keyword_favorite import KeywordFavorite
+from spider.domain.keyword_favorite import KeywordFavorite, KeywordResult, KeywordResultKind
 from spider.domain.product import Handoff, OrderResult, ProductSummary
 
 HEARTBEAT_INTERVAL_SECONDS = 300
@@ -94,6 +95,7 @@ class MonitorDeps(NamedTuple):
     consent_assistant: ConfirmPageAssistant | None
     spawn: Callable[[Coroutine[Any, Any, None]], None]  # 待たずにバックグラウンドで動かす
     sessions: SessionPool
+    keyword_memory: KeywordMemory  # キーワード監視の処理済み・結果（DB には書かない）
 
 
 async def check_tick(deps: MonitorDeps) -> bool:
@@ -424,7 +426,7 @@ async def _take(
     サイトはキーワード付きの検索でジャンルを無視するため、商品ページのパンくずでジャンルを
     確かめる。確かめられなかったら seen から外して True を返す。
     """
-    if not await deps.keyword_favorites.claim_product(favorite.id, product.product_id):
+    if not deps.keyword_memory.claim(favorite.id, product.product_id):
         return False  # すでに処理済み
     deadline = deps.preview_config.deadline_seconds if nightly else deps.tick_deadline_seconds
     try:
@@ -435,7 +437,7 @@ async def _take(
             delay=_every_burst_interval if nightly else backoff_delay,
         )
     except PreviewTimeout:
-        await deps.keyword_favorites.release_product(favorite.id, product.product_id)
+        deps.keyword_memory.release(favorite.id, product.product_id)
         return True
     except ProductNotFound:
         return False
@@ -443,7 +445,7 @@ async def _take(
         return False  # 別ジャンルの同名商品（seen には残し、開き直さない）
     cap = favorite.price_cap_yen
     if cap is not None and product.price_yen > cap:
-        await _notify_arrival(
+        _record_result(
             deps,
             favorite,
             "skipped_price_cap",
@@ -452,7 +454,6 @@ async def _take(
             product,
         )
         return False
-    await deps.keyword_favorites.bump_new_arrival(favorite.id)
     deps.spawn(_advance(deps, favorite, product, nightly=nightly))
     return False
 
@@ -489,7 +490,7 @@ async def _advance(
     except Exception as error:  # noqa: BLE001 - 何が起きても成否を知らせる
         if not isinstance(error, (NotPurchasable, PreviewTimeout, LoginFailed)):
             log.exception("確認画面まで進められなかった")
-        await _notify_arrival(
+        _record_result(
             deps,
             favorite,
             "handoff_failed",
@@ -500,13 +501,8 @@ async def _advance(
     # 拡張がタブを開く前に補助を始め、今あるタブを記録させておく（画面が拡張に渡すのは通知の後）
     if deps.consent_assistant is not None:
         deps.spawn(assist_quietly(deps.consent_assistant, handoff.confirm_url))
-    await _notify_arrival(
-        deps,
-        favorite,
-        "handoff_ready",
-        f"確認画面まで進めました: {label}",
-        product,
-        handoff_secret=deps.secret_box.encrypt(handoff.cookie_value),
+    _record_result(
+        deps, favorite, "handoff_ready", f"確認画面まで進めました: {label}", product, handoff
     )
 
 
@@ -590,25 +586,23 @@ async def close_sessions(deps: MonitorDeps) -> None:
         await client.aclose()
 
 
-async def _notify_arrival(
+def _record_result(
     deps: MonitorDeps,
     favorite: KeywordFavorite,
-    kind: NotificationKind,
+    kind: KeywordResultKind,
     message: str,
     product: ProductSummary,
-    *,
-    handoff_secret: str | None = None,
+    handoff: Handoff | None = None,
 ) -> None:
-    await deps.notifications.add(
-        Notification(
+    deps.keyword_memory.add(
+        KeywordResult(
             id=deps.new_id(),
             favorite_id=favorite.id,
             kind=kind,
             message=message,
             created_at=deps.clock.now(),
-            read=False,
             product_id=product.product_id,
             payment_method=favorite.payment_method,
-            handoff_secret=handoff_secret,
+            handoff=handoff,
         )
     )

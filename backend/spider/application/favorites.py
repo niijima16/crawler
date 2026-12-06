@@ -15,19 +15,17 @@ from spider.application.ports import (
     KeywordFavoriteRepository,
     NotificationRepository,
     SecretBox,
-    SecretBoxError,
     SettingsRepository,
     SiteClient,
     UnsupportedPaymentMethod,
 )
-from spider.application.preview import CONFIRM_URL
 from spider.application.products import get_product
 from spider.application.retry import PreviewRuntime
 from spider.application.schedule import next_nightly
 from spider.domain.account import Account, Notification
 from spider.domain.favorite import Favorite, can_transition
 from spider.domain.payment import get_payment_method
-from spider.domain.product import Handoff, ProductSummary
+from spider.domain.product import ProductSummary
 
 MAX_FAVORITES_PER_ACCOUNT = 20
 
@@ -184,17 +182,6 @@ async def delete_favorite(deps: FavoriteDeps, favorite_id: str) -> None:
 
 async def get_notifications(deps: FavoriteDeps) -> tuple[list[Notification], int]:
     return await deps.notifications.list_all(), await deps.notifications.unread_count()
-
-
-def notification_handoff(deps: FavoriteDeps, notification: Notification) -> Handoff | None:
-    """worker が確認画面まで進めた通知の、ブラウザに渡すセッション（復号できなければ None）。"""
-    if notification.handoff_secret is None:
-        return None
-    try:
-        cookie = deps.secret_box.decrypt(notification.handoff_secret)
-    except SecretBoxError:
-        return None
-    return Handoff(cookie_name="PHPSESSID", cookie_value=cookie, confirm_url=CONFIRM_URL)
 
 
 async def mark_notifications_read(deps: FavoriteDeps) -> None:

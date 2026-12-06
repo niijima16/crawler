@@ -1,30 +1,24 @@
-"""ローカル用のワーカー。1分ごとの監視と、毎晩21時（JST）の確認・連射を、同じユースケースで動かす。
+"""監視ループ（1分ごとの監視と、毎晩21時〔JST〕の確認・連射・事前ログイン）。
 
-AWS では、このユースケース（check_tick / nightly_check）を EventBridge Scheduler → Lambda から呼ぶ。
-21時の 200ms ごとの連射と事前ログインは、このワーカーだけで行う。
+backend のプロセスの中で動く（main.py が lifespan で始める）。キーワード監視の結果を
+同じプロセスのメモリで画面へ渡すため、別プロセスにはしない。AWS でも常駐1タスクを想定する。
 """
 
 import asyncio
 import logging
-import os
-import random
-import time
-from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from collections.abc import Awaitable, Callable, Coroutine
 from datetime import date, datetime, timedelta
 from datetime import time as time_of_day
 from typing import Any, Literal, Protocol
 
 from spider.application.monitor import (
     MonitorDeps,
-    SessionPool,
     burst_search,
     check_tick,
     close_sessions,
     nightly_check,
     prepare_sessions,
 )
-from spider.application.preview import CheckoutParsers
-from spider.application.retry import PreviewRuntime
 from spider.application.schedule import (
     BURST_END,
     BURST_INTERVAL_SECONDS,
@@ -32,22 +26,7 @@ from spider.application.schedule import (
     JST,
     PRELOGIN_AT,
 )
-from spider.config import load_consent_cdp_url, load_monitor_settings, load_preview_config
-from spider.infrastructure.cdp_consent import CdpConsentAssistant
-from spider.infrastructure.history_parser import extract_orders
-from spider.infrastructure.http_client import HttpSiteClient
-from spider.infrastructure.product_parsers import (
-    extract_breadcrumb_category_ids,
-    extract_confirm,
-    extract_order_form,
-    extract_payment_options,
-    extract_product_ids,
-    extract_product_page,
-    extract_search_results,
-    is_in_cart,
-    is_recaptcha_rejected,
-)
-from spider.wiring import SystemClock, build_store, new_id
+from spider.wiring import SystemClock
 
 TICK_INTERVAL = timedelta(seconds=60)
 BURST_INTERVAL = timedelta(seconds=BURST_INTERVAL_SECONDS)
@@ -156,53 +135,9 @@ class Spawner:
         task.add_done_callback(self._tasks.discard)
 
 
-def build_monitor_deps(
-    env: Mapping[str, str],
-) -> tuple[MonitorDeps, Callable[[], Awaitable[None]]]:
-    store, setup = build_store(env)
-    settings = load_monitor_settings(env)
-    runtime = PreviewRuntime(sleep=asyncio.sleep, rng=random.random, now=time.monotonic)
-    cdp_url = load_consent_cdp_url(env)
-    deps = MonitorDeps(
-        favorites=store.favorites,
-        accounts=store.accounts,
-        notifications=store.notifications,
-        settings=store.settings,
-        secret_box=store.secret_box,
-        clock=SystemClock(),
-        client_factory=HttpSiteClient,
-        extract_product_page=extract_product_page,
-        checkout_parsers=CheckoutParsers(
-            is_in_cart=is_in_cart,
-            payment_options=extract_payment_options,
-            confirm=extract_confirm,
-            order_form=extract_order_form,
-            recaptcha_rejected=is_recaptcha_rejected,
-            order_ids=lambda html: {o.order_id for o in extract_orders(html)},
-        ),
-        runtime=runtime,
-        preview_config=load_preview_config(env),
-        tick_deadline_seconds=settings.tick_deadline_seconds,
-        stale_purchasing_seconds=settings.stale_purchasing_seconds,
-        nightly_parallelism=settings.nightly_parallelism,
-        nightly_retry_interval_seconds=settings.nightly_retry_interval_seconds,
-        keyword_favorites=store.keyword_favorites,
-        extract_search_results=extract_search_results,
-        extract_product_ids=extract_product_ids,
-        extract_category_ids=extract_breadcrumb_category_ids,
-        new_id=new_id,
-        consent_assistant=CdpConsentAssistant(cdp_url) if cdp_url else None,
-        spawn=Spawner(),
-        sessions=SessionPool(),
-    )
-    return deps, setup
-
-
-async def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    deps, setup = build_monitor_deps(os.environ)
-    await setup()
-    log.info("worker started: tick every 60s, burst every 200ms from 20:59:59.5 to 21:05 JST")
+async def run_monitor(deps: MonitorDeps) -> None:
+    """監視ループ。backend の起動時に始まり、終了時にキャンセルされる。"""
+    log.info("monitor started: tick every 60s, burst every 200ms from 20:59:59.5 to 21:05 JST")
     await run(
         Scheduler(),
         tick=lambda: check_tick(deps),
@@ -213,7 +148,3 @@ async def main() -> None:
         clock=SystemClock(),
         sleep=asyncio.sleep,
     )
-
-
-if __name__ == "__main__":
-    asyncio.run(main())

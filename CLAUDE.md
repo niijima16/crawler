@@ -45,10 +45,10 @@ API はすべて `/api` 配下（`GET /api/healthz` がヘルスチェック）�
 
 ## 起動（Docker Compose）
 
-- `docker compose up --build` で `dynamodb`（DynamoDB Local。データは名前付きボリューム）、`backend`（FastAPI）、`worker`（1分ごとの監視と毎晩21時〔JST〕の確認。同じイメージで `python -m spider.worker`）、`frontend`（nginx。`/api/` を backend へ中継）が起動する。画面は `http://127.0.0.1:8080`（ローカルのみで公開）。
+- `docker compose up --build` で `dynamodb`（DynamoDB Local。データは名前付きボリューム）、`backend`（FastAPI。1分ごとの監視と毎晩21時〔JST〕の確認・連射も、同じプロセスの中で lifespan から動かす〔`spider/worker.py`〕。uvicorn は1プロセスのまま）、`frontend`（nginx。`/api/` を backend へ中継）が起動する。画面は `http://127.0.0.1:8080`（ローカルのみで公開）。
 - `CREDENTIALS_KEY`（サイトのパスワードを暗号化する鍵）は、ローカルでは空でよい（空なら `CREDENTIALS_KEY_FILE` に自動生成して、ボリュームに保存する。ローカル専用）。AWS などでは必ず環境変数（や KMS）で指定する。`.env` はコミットしない。DB を初期化するときは `docker compose down -v`（指定した鍵を変えたら必須。古い鍵で暗号化したアカウントは復号できなくなる）。
 - 設定は環境変数のみ: `PREVIEW_PARALLELISM`（既定3・上限5）、`PREVIEW_DEADLINE_SECONDS`（既定60・上限120）、`TICK_DEADLINE_SECONDS`（既定20）、`ALLOW_ORDER_SUBMIT`（既定 `false`。注文確定と自動を許可するときだけ `true`）、`DYNAMODB_ENDPOINT` / `AWS_REGION` / `TABLE_PREFIX`。
-- ストレージ（アカウント・お気に入り・通知・設定）は、ポート（`application/ports.py`）の背後にある DynamoDB 実装（`infrastructure/dynamodb_repos.py`）。書き込みは、ユーザー操作と状態遷移のときだけ（監視の1回ごとの読み取りでは書かない）。は `watching → purchasing` の条件付き書き込みに成功した実行だけが行う（二重の防止）。AWS では、`check_tick` / `nightly_check` を EventBridge Scheduler → Lambda から呼ぶ想定（ワーカーはその代わり）。
+- ストレージ（アカウント・お気に入り・通知・設定）は、ポート（`application/ports.py`）の背後にある DynamoDB 実装（`infrastructure/dynamodb_repos.py`）。書き込みは、ユーザー操作と状態遷移のときだけ（監視の1回ごとの読み取りでは書かない）。は `watching → purchasing` の条件付き書き込みに成功した実行だけが行う（二重の防止）。キーワード監視（処理済み・結果・確認画面の Cookie）は DB に書かず、backend のメモリ（`application/keyword_results.py`）にだけ持つ（再起動で消える）。AWS でも backend は常駐1タスクを想定する（Lambda から `check_tick` を呼ぶ形はとらない）。
 - ローカルに Node は無い前提。フロントのツールは Docker で実行する（下記）。
 
 ## テスト

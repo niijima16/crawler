@@ -23,6 +23,7 @@ import type {
   Favorite,
   Genre,
   KeywordFavorite,
+  KeywordResult,
   NotificationList,
   PaymentMethod,
   Product,
@@ -40,7 +41,7 @@ type HandoffRun = {
 
 const READY_PREFIX = "確認画面まで進めました: ";
 
-// ワーカーが進めた確認画面を、拡張に渡した結果の1行
+// 監視が進めた確認画面を、拡張に渡した結果の1行
 function handedLine(note: ReadyHandoff, installed: boolean): AutoLine {
   const label = note.message.replace(READY_PREFIX, "");
   return installed
@@ -67,6 +68,7 @@ export function App() {
   const handoffIds = useRef(0);
   const seenRef = useRef<Set<string> | null>(null);
   const [autoResult, setAutoResult] = useState<AutoLine | null>(null);
+  const [keywordResults, setKeywordResults] = useState<KeywordResult[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [favorites, setFavorites] = useState<Favorite[]>([]);
   const [genres, setGenres] = useState<Genre[]>([]);
@@ -107,21 +109,37 @@ export function App() {
     api
       .notifications()
       .then(
-        (list) => {
-          setNotes(list);
-          const { handoffs, seen } = collectHandoffs(list.items, seenRef.current);
+        (list) => setNotes(list),
+        () => undefined,
+      )
+      .finally(() => {
+        loadingNotes.current = false;
+      });
+  }, []);
+
+  // キーワード監視の結果（backend のメモリ）。どのタブを表示していても取得し、拡張へ渡す
+  const loadingResults = useRef(false);
+  const loadResults = useCallback(() => {
+    if (loadingResults.current) return; // 前の取得が終わっていなければ重ねない
+    loadingResults.current = true;
+    api
+      .keywordResults()
+      .then(
+        (results) => {
+          setKeywordResults(results);
+          const { handoffs, seen } = collectHandoffs(results, seenRef.current);
           seenRef.current = seen;
-          // ワーカーが確認画面まで進めたものを、届いた順に拡張へ渡す（最後のものが残る）
+          // 監視が確認画面まで進めたものを、届いた順に拡張へ渡す（最後のものが残る）
           const installed = isExtensionInstalled();
-          for (const note of handoffs) {
-            if (installed) openConfirmation(note.handoff.cookie_value);
-            setAutoResult(handedLine(note, installed));
+          for (const result of handoffs) {
+            if (installed) openConfirmation(result.handoff.cookie_value);
+            setAutoResult(handedLine(result, installed));
           }
         },
         () => undefined,
       )
       .finally(() => {
-        loadingNotes.current = false;
+        loadingResults.current = false;
       });
   }, []);
 
@@ -141,6 +159,12 @@ export function App() {
     const timer = setInterval(loadNotes, NOTE_POLL_MS);
     return () => clearInterval(timer);
   }, [loadNotes]);
+
+  useEffect(() => {
+    loadResults();
+    const timer = setInterval(loadResults, NOTE_POLL_MS);
+    return () => clearInterval(timer);
+  }, [loadResults]);
 
   const locked = accountId === null;
   const account = accounts?.find((a) => a.id === accountId) ?? null;
@@ -316,6 +340,7 @@ export function App() {
             }}
             onOpenConfirmation={openArrival}
             autoLine={autoResult}
+            keywordResults={keywordResults}
           />
         </div>
       )}

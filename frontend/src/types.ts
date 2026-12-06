@@ -71,9 +71,7 @@ export type NotificationKind =
   | "skipped_price_cap"
   | "account_stopped"
   | "submit_disabled"
-  | "new_arrival"
-  | "handoff_ready"
-  | "handoff_failed";
+  | "new_arrival";
 
 export type AppNotification = {
   id: string;
@@ -84,11 +82,22 @@ export type AppNotification = {
   read: boolean;
   product_id: number | null;
   payment_method: string | null;
-  /** worker が確認画面まで進めたときの、ブラウザに渡すセッション */
-  handoff: Handoff | null;
 };
 
 export type NotificationList = { unread: number; items: AppNotification[] };
+
+/** キーワード監視の結果（backend のメモリにだけある。再起動で消える） */
+export type KeywordResult = {
+  id: string;
+  favorite_id: string;
+  kind: "handoff_ready" | "handoff_failed" | "skipped_price_cap";
+  message: string;
+  created_at: string;
+  product_id: number;
+  payment_method: string;
+  /** 確認画面まで進めたときの、ブラウザに渡すセッション */
+  handoff: Handoff | null;
+};
 
 export type AutoStatus = {
   enabled: boolean;

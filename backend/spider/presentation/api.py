@@ -1,18 +1,19 @@
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime
-from typing import Annotated, NamedTuple
+from typing import Annotated, Any, NamedTuple
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field, SecretStr, model_validator
+from pydantic import BaseModel, SecretStr, model_validator
 
 from spider.application import favorites as favorite_cases
 from spider.application import keyword_favorites as keyword_cases
 from spider.application.favorites import FavoriteDeps
 from spider.application.keyword_favorites import KeywordFavoriteDeps
+from spider.application.keyword_results import KeywordMemory
 from spider.application.login import check_login
 from spider.application.ports import (
     ConfirmPageAssistant,
@@ -48,10 +49,15 @@ from spider.application.use_cases import (
 )
 from spider.domain.account import Account, Notification
 from spider.domain.favorite import Favorite
-from spider.domain.keyword_favorite import DEFAULT_GENRE_ID, Genre, KeywordFavorite
+from spider.domain.keyword_favorite import (
+    DEFAULT_GENRE_ID,
+    Genre,
+    KeywordFavorite,
+    KeywordResult,
+)
 from spider.domain.order import Order
 from spider.domain.payment import DEFAULT_PAYMENT_METHOD_ID, PAYMENT_METHODS, PaymentMethod
-from spider.domain.product import Handoff, PreviewStep, ProductSummary, StorePickupResult
+from spider.domain.product import PreviewStep, ProductSummary, StorePickupResult
 
 LIST_URL = "https://www.dollyteria.com/product-list/22?view=new"
 
@@ -71,8 +77,11 @@ class Dependencies(NamedTuple):
     login_deadline_seconds: float
     favorite_deps: FavoriteDeps
     keyword_deps: KeywordFavoriteDeps
+    keyword_memory: KeywordMemory
     on_startup: Callable[[], Awaitable[None]]
     consent_assistant: ConfirmPageAssistant | None = None
+    # 起動時に始め、終了時に止める処理（監視ループ）。テストでは None
+    background: Callable[[], Coroutine[Any, Any, None]] | None = None
 
 
 class LatestProduct(BaseModel):
@@ -123,16 +132,9 @@ class FavoritePatch(BaseModel):
     resume: bool = False
 
 
-class NotificationItem(Notification):
-    """画面に返す通知。暗号化したセッションは返さず、復号した引き継ぎだけを付ける。"""
-
-    handoff_secret: str | None = Field(default=None, exclude=True)
-    handoff: Handoff | None = None
-
-
 class NotificationList(BaseModel):
     unread: int
-    items: list[NotificationItem]
+    items: list[Notification]
 
 
 class Unread(BaseModel):
@@ -201,9 +203,14 @@ def create_app(deps: Dependencies) -> FastAPI:
         await deps.on_startup()
         shared = deps.client_factory()
         app.state.shared_client = shared
+        background = asyncio.create_task(deps.background()) if deps.background else None
         try:
             yield
         finally:
+            if background is not None:
+                background.cancel()
+                with suppress(asyncio.CancelledError):
+                    await background
             await shared.aclose()
 
     async def new_client() -> AsyncIterator[SiteClient]:
@@ -421,15 +428,7 @@ def create_app(deps: Dependencies) -> FastAPI:
     @router.get("/notifications")
     async def notifications() -> NotificationList:
         items, unread = await favorite_cases.get_notifications(cases)
-        return NotificationList(
-            unread=unread,
-            items=[
-                NotificationItem(
-                    **note.model_dump(), handoff=favorite_cases.notification_handoff(cases, note)
-                )
-                for note in items
-            ],
-        )
+        return NotificationList(unread=unread, items=items)
 
     @router.post("/notifications/read")
     async def read_notifications() -> Unread:
@@ -443,6 +442,10 @@ def create_app(deps: Dependencies) -> FastAPI:
     @router.delete("/notifications", status_code=204)
     async def delete_all_notifications() -> None:
         await favorite_cases.delete_all_notifications(cases)
+
+    @router.get("/keyword-results")
+    async def keyword_results() -> list[KeywordResult]:
+        return deps.keyword_memory.list()
 
     async def auto_purchase_state() -> AutoPurchaseState:
         status = await favorite_cases.auto_purchase_status(

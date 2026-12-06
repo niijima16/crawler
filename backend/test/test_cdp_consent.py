@@ -4,10 +4,22 @@ from typing import Any, cast
 
 import pytest
 
+from spider.application.preview import AUTO_HANDOFF_DEADLINE_SECONDS
 from spider.infrastructure import cdp_consent
 from spider.infrastructure.cdp_consent import wait_new_confirm_page, websocket_url
 
 CONFIRM = "https://www.dollyteria.com/cart/confirm"
+EXTENSION_RELOAD_BUDGET_MS = 180_000  # browser-extension/background.js の RETRY_BUDGET_MS
+
+
+def test_tab_wait_covers_the_auto_handoff_deadline() -> None:
+    # 自動の引き継ぎが上限近くで確認画面に届いても、タブを待ち続けている
+    assert cdp_consent.TAB_POLLS * cdp_consent.POLL_SECONDS >= AUTO_HANDOFF_DEADLINE_SECONDS
+
+
+def test_ready_wait_covers_the_extension_reload_budget() -> None:
+    # 拡張が 503 で再読み込みを続ける間は、確認画面が出るのを待ち続けている
+    assert cdp_consent.READY_TIMEOUT_MS >= EXTENSION_RELOAD_BUDGET_MS
 
 
 def test_websocket_url_points_to_the_configured_host() -> None:

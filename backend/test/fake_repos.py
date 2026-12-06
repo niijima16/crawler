@@ -203,6 +203,10 @@ class MemoryKeywordFavorites:
         seen.add(product_id)
         return True
 
+    async def release_product(self, favorite_id: str, product_id: int) -> None:
+        self._writes.count += 1
+        self._seen.get(favorite_id, set()).discard(product_id)
+
     async def bump_new_arrival(self, favorite_id: str) -> None:
         current = self._items.get(favorite_id)
         if current is not None:

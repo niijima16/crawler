@@ -7,10 +7,12 @@ from spider.application.monitor import MonitorDeps, check_tick, nightly_check
 from spider.application.ports import UpstreamError
 from spider.application.preview import CheckoutParsers, PreviewConfig
 from spider.application.retry import PreviewRuntime
+from spider.application.use_cases import ProductNotFound
 from spider.domain.account import Notification
 from spider.domain.keyword_favorite import KeywordFavorite
 from spider.infrastructure.history_parser import extract_orders
 from spider.infrastructure.product_parsers import (
+    extract_breadcrumb_category_ids,
     extract_confirm,
     extract_order_form,
     extract_payment_options,
@@ -30,6 +32,15 @@ NOW = datetime(2026, 11, 23, 21, 0, tzinfo=UTC)
 # 商品ID 775386(440円,在庫あり) / 810296(550円,売り切れ) / 810297(550円,在庫あり)
 SEARCH = html("product_list_keyword.html")
 IN_STOCK = html("product_list_keyword_available.html")  # 775386, 810297
+BODY = {1, 22}  # 登録ジャンル「SuperDollfie > 本体」の商品のパンくず
+EYE = {1, 147}  # 別ジャンル「SuperDollfie > アイ」
+
+
+def product_page(category_ids: set[int]) -> str:
+    links = "".join(
+        f'<a href="https://www.dollyteria.com/product-list/{i}">x</a>' for i in category_ids
+    )
+    return f'<ol class="breadcrumb_list">{links}</ol>'
 
 
 class FakeClock:
@@ -43,10 +54,12 @@ class SearchSite:
         all_body: str,
         stock_body: str,
         hook: Callable[[str], Awaitable[None]] | None = None,
+        genres: dict[int, set[int]] | None = None,
     ) -> None:
         self.all = all_body
         self.stock = stock_body
         self.hook = hook
+        self.genres = genres or {}  # 商品ID → パンくずのジャンル（無ければ BODY）
         self.gets: list[str] = []
 
     def factory(self) -> "SearchClient":
@@ -66,6 +79,9 @@ class SearchClient:
         self._site.gets.append(url)
         if self._site.hook:
             await self._site.hook(url)
+        if "/product/" in url:
+            product_id = int(url.rsplit("/", 1)[1])
+            return product_page(self._site.genres.get(product_id, BODY))
         return self._site.stock if "available=1" in url else self._site.all
 
     def get_cookie(self, name: str) -> str | None:
@@ -117,6 +133,7 @@ def _deps(site: SearchSite) -> tuple[MonitorDeps, MemoryRepos]:
         keyword_favorites=repos.keyword_favorites,
         extract_search_results=extract_search_results,
         extract_product_ids=extract_product_ids,
+        extract_category_ids=extract_breadcrumb_category_ids,
         new_id=new_id,
     )
     return deps, repos
@@ -154,7 +171,9 @@ async def test_new_in_stock_arrivals_are_notified_and_not_purchased() -> None:
     deps, repos = _deps(site)
     await _add_kf(repos)  # baseline 空 → 在庫ありの新着 775386・810297 が対象
 
-    await check_tick(deps)
+    retry = await check_tick(deps)
+
+    assert retry is False
 
     notes = await _notes(repos)
     assert {n.kind for n in notes} == {"new_arrival"}
@@ -238,3 +257,52 @@ async def test_a_search_503_skips_this_round_without_notifying() -> None:
 
     assert await _notes(repos) == []
     assert await repos.keyword_favorites.claim_product("k1", 775386)
+
+
+async def test_products_of_another_genre_are_not_notified() -> None:
+    # サイトはキーワード付きの検索でジャンルを無視するため、別ジャンルの同名商品が混ざる
+    site = SearchSite(SEARCH, IN_STOCK, genres={810297: EYE})
+    deps, repos = _deps(site)
+    await _add_kf(repos)
+
+    await check_tick(deps)
+    site.gets.clear()
+    await check_tick(deps)
+
+    assert [n.product_id for n in await _notes(repos)] == [775386]
+    assert not await repos.keyword_favorites.claim_product("k1", 810297)  # seen に残る
+    assert not any(url.endswith("/product/810297") for url in site.gets)  # 開き直さない
+
+
+async def test_a_product_page_503_releases_the_product_and_asks_to_retry() -> None:
+    async def hook(url: str) -> None:
+        if "/product/" in url:
+            raise UpstreamError
+
+    site = SearchSite(SEARCH, IN_STOCK, hook=hook)
+    deps, repos = _deps(site)
+    await _add_kf(repos)
+
+    retry = await check_tick(deps)
+
+    assert retry is True
+    assert await _notes(repos) == []
+    # 時間切れの後は、残りの候補を待たずに打ち切る（すぐにやり直すため）
+    assert len({url for url in site.gets if "/product/" in url}) == 1  # 1商品だけ（再試行は除く）
+    assert await repos.keyword_favorites.claim_product("k1", 775386)  # seen から外れている
+    assert await repos.keyword_favorites.claim_product("k1", 810297)
+
+
+async def test_a_missing_product_page_is_not_notified() -> None:
+    async def hook(url: str) -> None:
+        if url.endswith("/product/810297"):
+            raise ProductNotFound
+
+    site = SearchSite(SEARCH, IN_STOCK, hook=hook)
+    deps, repos = _deps(site)
+    await _add_kf(repos)
+
+    retry = await check_tick(deps)
+
+    assert retry is False
+    assert [n.product_id for n in await _notes(repos)] == [775386]

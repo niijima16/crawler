@@ -59,13 +59,15 @@ async def test_the_loop_runs_the_due_actions_and_survives_errors() -> None:
         now["t"] += timedelta(seconds=30)
         await asyncio.sleep(0)
 
-    async def tick() -> None:
+    async def tick() -> bool:
         calls.append("tick")
         if len(calls) == 1:
             raise RuntimeError("boom")  # 失敗してもループは続く
+        return False
 
-    async def nightly() -> None:
+    async def nightly() -> bool:
         calls.append("nightly")
+        return False
 
     rounds = {"n": 0}
 
@@ -76,3 +78,33 @@ async def test_the_loop_runs_the_due_actions_and_survives_errors() -> None:
     await run(Scheduler(), tick=tick, nightly=nightly, clock=Clock(), sleep=sleep, stop=stop)
 
     assert calls == ["tick", "tick", "nightly", "tick", "tick"]
+
+
+async def test_run_ticks_again_right_away_when_asked() -> None:
+    now = {"t": _jst(12)}
+    calls: list[str] = []
+
+    class Clock:
+        def now(self) -> datetime:
+            return now["t"]
+
+    async def sleep(seconds: float) -> None:
+        now["t"] += timedelta(seconds=seconds)  # 1秒だけ進む（60秒は経たない）
+        await asyncio.sleep(0)
+
+    async def tick() -> bool:
+        calls.append("tick")
+        return len(calls) == 1  # 1回目だけ「すぐにやり直す」
+
+    async def nightly() -> bool:
+        return False
+
+    rounds = {"n": 0}
+
+    def stop() -> bool:
+        rounds["n"] += 1
+        return rounds["n"] > 5
+
+    await run(Scheduler(), tick=tick, nightly=nightly, clock=Clock(), sleep=sleep, stop=stop)
+
+    assert calls == ["tick", "tick"]  # 2回目はすぐ。3回目は60秒後なのでまだ

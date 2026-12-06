@@ -351,6 +351,26 @@ async def test_claim_product_succeeds_once(repos: Repos) -> None:
     assert await repos.keyword_favorites.claim_product("k1", 200)
 
 
+async def test_a_released_product_can_be_claimed_again(repos: Repos) -> None:
+    await repos.keyword_favorites.add(_keyword_fav("k1"))
+    await repos.keyword_favorites.claim_product("k1", 100)
+    await repos.keyword_favorites.claim_product("k1", 200)
+
+    await repos.keyword_favorites.release_product("k1", 100)
+
+    assert await repos.keyword_favorites.claim_product("k1", 100)
+    assert not await repos.keyword_favorites.claim_product("k1", 200)  # ほかは残る
+
+
+async def test_releasing_the_last_product_leaves_it_claimable(repos: Repos) -> None:
+    await repos.keyword_favorites.add(_keyword_fav("k1"))
+    await repos.keyword_favorites.claim_product("k1", 100)
+
+    await repos.keyword_favorites.release_product("k1", 100)
+
+    assert await repos.keyword_favorites.claim_product("k1", 100)
+
+
 async def test_exactly_one_of_two_concurrent_claims_wins_keyword(repos: Repos) -> None:
     import asyncio  # noqa: PLC0415
 

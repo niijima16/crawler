@@ -5,6 +5,7 @@ import pytest
 from spider.application.use_cases import ProductNotFound
 from spider.domain.product import CheckoutPreview, OrderForm, ProductSummary
 from spider.infrastructure.product_parsers import (
+    extract_breadcrumb_category_ids,
     extract_confirm,
     extract_order_form,
     extract_payment_options,
@@ -20,6 +21,15 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 def _html(name: str) -> str:
     return (FIXTURES / name).read_text(encoding="utf-8")
+
+
+def test_breadcrumb_category_ids_are_extracted() -> None:
+    # パンくずのリンクだけを見る（サイドメニューの product-list/22 は含まない）
+    assert extract_breadcrumb_category_ids(_html("product_page_breadcrumb.html")) == {1, 147}
+
+
+def test_no_breadcrumb_means_no_category_ids() -> None:
+    assert extract_breadcrumb_category_ids(_html("product_page_purchasable.html")) == set()
 
 
 def test_product_page_purchasable() -> None:

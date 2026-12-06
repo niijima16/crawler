@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from functools import partial
 from typing import NamedTuple
 
 from spider.application.ports import (
@@ -50,20 +51,24 @@ class MonitorDeps(NamedTuple):
     keyword_favorites: KeywordFavoriteRepository
     extract_search_results: Callable[[str, set[int]], list[ProductSummary]]
     extract_product_ids: Callable[[str], set[int]]
+    extract_category_ids: Callable[[str], set[int]]
     new_id: Callable[[], str]
 
 
-async def check_tick(deps: MonitorDeps) -> None:
-    """1分ごとの監視。1セッション・短い制限時間でする。画面には出さない。"""
-    await _run(deps, nightly=False)
+async def check_tick(deps: MonitorDeps) -> bool:
+    """1分ごとの監視。1セッション・短い制限時間でする。画面には出さない。
+
+    True なら、すぐにもう一度監視する（新着候補のジャンルを確かめられなかった）。
+    """
+    return await _run(deps, nightly=False)
 
 
-async def nightly_check(deps: MonitorDeps) -> None:
+async def nightly_check(deps: MonitorDeps) -> bool:
     """毎晩21時（JST）の確認。混雑に備え、リトライと複数セッションの競争でする。"""
-    await _run(deps, nightly=True)
+    return await _run(deps, nightly=True)
 
 
-async def _run(deps: MonitorDeps, *, nightly: bool) -> None:
+async def _run(deps: MonitorDeps, *, nightly: bool) -> bool:
     now = deps.clock.now()
     await _heartbeat(deps, now)
     active = await deps.favorites.list_active()
@@ -72,7 +77,7 @@ async def _run(deps: MonitorDeps, *, nightly: bool) -> None:
         if favorite.state == "purchasing":
             await _expire_if_stale(deps, favorite, now)
     if not await deps.settings.auto_purchase_enabled():
-        return  # OFF の間は、商品ページの確認もも検知もしない（検知のみでは何も残らないため）
+        return False  # OFF の間は、商品ページの確認もも検知もしない（検知のみでは何も残らないため）
     watching = [f for f in active if f.state == "watching"]
     if watching:
         client = deps.client_factory()
@@ -81,7 +86,7 @@ async def _run(deps: MonitorDeps, *, nightly: bool) -> None:
                 await _check_favorite(deps, client, favorite, nightly)
         finally:
             await client.aclose()
-    await _check_keyword_favorites(deps, nightly)
+    return await _check_keyword_favorites(deps, nightly)
 
 
 async def _heartbeat(deps: MonitorDeps, now: datetime) -> None:
@@ -292,10 +297,15 @@ async def _record(
         )
 
 
-async def _check_keyword_favorites(deps: MonitorDeps, nightly: bool) -> None:
-    """キーワードお気に入りの新着を検知して通知する（・送信はしない）。"""
+async def _check_keyword_favorites(deps: MonitorDeps, nightly: bool) -> bool:
+    """キーワードお気に入りの新着を検知して通知する（・送信はしない）。
+
+    サイトはキーワード付きの検索でジャンルを無視するため、新着候補は商品ページのパンくずで
+    ジャンルを確かめる。確かめられなかった商品があれば True（すぐに監視をやり直す）を返す。
+    """
     delay = fixed_delay(deps.nightly_retry_interval_seconds) if nightly else backoff_delay
     deadline = deps.preview_config.deadline_seconds if nightly else deps.tick_deadline_seconds
+    retry = False
     for favorite in await deps.keyword_favorites.list_enabled():
         client = deps.client_factory()
 
@@ -314,34 +324,54 @@ async def _check_keyword_favorites(deps: MonitorDeps, nightly: bool) -> None:
                 delay=delay,
             )
         except (UpstreamError, PreviewTimeout):
+            await client.aclose()
             continue  # 一時的なエラーは、通知も seen 更新もせず次回に任せる
+        try:
+            for product in results:
+                if not product.in_stock:
+                    continue  # 可能でない新着は seen に入れず持ち越す
+                if not await deps.keyword_favorites.claim_product(favorite.id, product.product_id):
+                    continue  # すでに通知済み
+                try:
+                    page = await retrying(
+                        partial(client.get, f"{SITE}/product/{product.product_id}"),
+                        runtime=deps.runtime,
+                        deadline_at=deps.runtime.now() + deadline,
+                        delay=delay,
+                    )
+                except PreviewTimeout:
+                    # 確かめられなかったので通知せず、seen から外してすぐにやり直す。
+                    # 残りの候補もやり直しで確かめるので、ここで打ち切る（まだ claim していない）
+                    await deps.keyword_favorites.release_product(favorite.id, product.product_id)
+                    retry = True
+                    break
+                except ProductNotFound:
+                    continue
+                if favorite.category_id not in deps.extract_category_ids(page):
+                    continue  # 別ジャンルの同名商品（seen には残し、開き直さない）
+                cap = favorite.price_cap_yen
+                if cap is not None and product.price_yen > cap:
+                    await _notify_arrival(
+                        deps,
+                        favorite,
+                        "skipped_price_cap",
+                        f"新着が価格上限を超えているためスキップ: {product.name}"
+                        f"（{product.price_yen:,}円 > 上限 {cap:,}円）",
+                        product,
+                    )
+                else:
+                    await _notify_arrival(
+                        deps,
+                        favorite,
+                        "new_arrival",
+                        f"新着あり: {product.name}（{product.price_yen:,}円・"
+                        f"キーワード「{favorite.keyword}」）",
+                        product,
+                    )
+                    await deps.keyword_favorites.bump_new_arrival(favorite.id)
         finally:
             await client.aclose()
-        for product in results:
-            if not product.in_stock:
-                continue  # 可能でない新着は seen に入れず持ち越す
-            if not await deps.keyword_favorites.claim_product(favorite.id, product.product_id):
-                continue  # すでに通知済み
-            cap = favorite.price_cap_yen
-            if cap is not None and product.price_yen > cap:
-                await _notify_arrival(
-                    deps,
-                    favorite,
-                    "skipped_price_cap",
-                    f"新着が価格上限を超えているためスキップ: {product.name}"
-                    f"（{product.price_yen:,}円 > 上限 {cap:,}円）",
-                    product,
-                )
-            else:
-                await _notify_arrival(
-                    deps,
-                    favorite,
-                    "new_arrival",
-                    f"新着あり: {product.name}（{product.price_yen:,}円・"
-                    f"キーワード「{favorite.keyword}」）",
-                    product,
-                )
-                await deps.keyword_favorites.bump_new_arrival(favorite.id)
+    return retry
 
 
 async def _notify_arrival(

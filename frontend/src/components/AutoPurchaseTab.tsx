@@ -2,7 +2,7 @@ import { useState } from "react";
 import { ApiError, api } from "../api";
 import { formatRemaining, workerState } from "../format";
 import { favoriteError } from "../messages";
-import type { AppNotification, AutoStatus, NotificationList } from "../types";
+import type { AppNotification, AutoStatus, KeywordResult, NotificationList } from "../types";
 
 type Props = {
   status: AutoStatus | null;
@@ -10,12 +10,10 @@ type Props = {
   now: Date;
   onChanged: () => void;
   onOpenConfirmation: (note: AppNotification) => void;
-  autoOpen: boolean;
-  onAutoOpenChange: (on: boolean) => void;
-  /** 自動で開いた引き継ぎの最新の状態（1行） */
+  /** 監視が進めた確認画面を、拡張に渡した結果（1行） */
   autoLine?: AutoLine | null;
-  /** 自動の引き継ぎの実行中（手動の「確認画面を開く」を押せなくする） */
-  manualBlocked?: boolean;
+  /** キーワード監視の結果（backend のメモリ。新しい順） */
+  keywordResults: KeywordResult[];
 };
 
 export type AutoLine = { text: string; tone: "ok" | "warn" | "err" };
@@ -32,10 +30,8 @@ export function AutoPurchaseTab({
   now,
   onChanged,
   onOpenConfirmation,
-  autoOpen,
-  onAutoOpenChange,
   autoLine = null,
-  manualBlocked = false,
+  keywordResults,
 }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [confirmingDeleteAll, setConfirmingDeleteAll] = useState(false);
@@ -113,26 +109,30 @@ export function AutoPurchaseTab({
             <span className="chip err">未読 {notifications.unread}</span>
           )}
         </div>
-        <label className="row between">
-          <span>
-            <b>新着通知で自動で確認画面を開く</b>
-            <span className="muted block">
-              ON
-              の間、新着通知が届いたら（画面を開いたときの未読も）自動で引き継ぎを始めます。進捗は表示せず、下に1行だけ結果を出します。同時に動かすのは1件だけで、ほかは順番待ち（新しい順）。確認画面まで届いたらすぐ次を開きます（前に開いた確認画面は使えなくなることがあります）。混雑で失敗したら売り切れるまでやり直します。止めるときは
-              OFF
-              にしてください（実行中の引き継ぎも止まります）。この画面を開いたままにしてください。
-            </span>
-          </span>
-          <input
-            type="checkbox"
-            role="switch"
-            aria-label="新着通知で自動で確認画面を開く"
-            checked={autoOpen}
-            aria-checked={autoOpen}
-            onChange={() => onAutoOpenChange(!autoOpen)}
-          />
-        </label>
+        <p className="hint">
+          新着は、ワーカーが見つけしだい確認画面まで進めます。届いたら、この画面が拡張機能に渡して確認画面を開きます（同意チェック・確定はワーカーが補助）。ツールの画面を開いたままにしてください（どのタブでも動きます。21時は前面に置くと確実です）。
+        </p>
         {autoLine && <div className={`banner ${autoLine.tone}`}>{autoLine.text}</div>}
+        <h3 className="gap-top">
+          キーワードお気に入りの結果{" "}
+          <span className="muted">（最新50件。backend を再起動すると消えます）</span>
+        </h3>
+        {keywordResults.length === 0 ? (
+          <p className="empty">まだありません</p>
+        ) : (
+          <ul className="loglist" aria-label="キーワードお気に入りの結果">
+            {keywordResults.map((result) => (
+              <li key={result.id} className="log">
+                <span className="dot" />
+                <div>
+                  <div>{result.message}</div>
+                  <div className="t">{new Date(result.created_at).toLocaleString("ja-JP")}</div>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+        <h3 className="gap-top">お気に入り（商品）の通知</h3>
         {notifications.items.length === 0 ? (
           <p className="empty">通知はまだありません</p>
         ) : (
@@ -147,7 +147,6 @@ export function AutoPurchaseTab({
                       <button
                         type="button"
                         className="dark"
-                        disabled={manualBlocked}
                         onClick={() => onOpenConfirmation(note)}
                       >
                         確認画面を開く

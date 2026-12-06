@@ -1,7 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { App } from "./App";
-import { saveAutoOpen } from "./autoOpen";
 import {
   ACCOUNT,
   ACCOUNT_B,
@@ -13,11 +12,13 @@ import {
   NOTE_NEW_ARRIVAL,
   NOTE_REJECTED,
   PREVIEW_RESULT,
+  RESULT_FAILED,
+  RESULT_READY,
   SOLD_OUT,
   STATUS,
 } from "./test-data";
 import { json, mockApi } from "./test-utils";
-import type { Favorite } from "./types";
+import type { AppNotification, Favorite, Handoff, KeywordResult } from "./types";
 
 const user = userEvent.setup();
 
@@ -29,6 +30,7 @@ function api(extra: Routes = {}, accounts = [ACCOUNT]) {
     "GET /api/accounts": () => json(200, accounts),
     "GET /api/favorites": () => json(200, []),
     "GET /api/notifications": () => json(200, { unread: 0, items: [] }),
+    "GET /api/keyword-results": () => json(200, []),
     "GET /api/auto-purchase/status": () => json(200, STATUS),
     "GET /api/genres": () => json(200, GENRES),
     "GET /api/keyword-favorites": () => json(200, []),
@@ -636,241 +638,153 @@ describe("keyword favorites", () => {
   });
 });
 
-describe("auto open on new arrivals", () => {
-  const HANDOFF = {
-    cookie_name: "PHPSESSID",
-    cookie_value: "sess-xyz",
-    confirm_url: "https://www.dollyteria.com/cart/confirm",
-  };
-  const arrival = (id: string, productId: number, createdAt: string, message: string) => ({
-    ...NOTE_NEW_ARRIVAL,
+describe("handoffs prepared by the monitor", () => {
+  const prepared = (id: string, createdAt: string, name: string, cookie: string) => ({
+    ...RESULT_READY,
     id,
-    product_id: productId,
     created_at: createdAt,
-    message,
+    message: `確認画面まで進めました: ${name}（2,200円）`,
+    handoff: { ...(RESULT_READY.handoff as Handoff), cookie_value: cookie },
   });
-  const FIRST = arrival("n10", 111, "2026-11-25T12:00:00Z", "新着: 一つ目");
-  const SECOND = arrival("n11", 222, "2026-11-25T12:00:01Z", "新着: 二つ目");
+  const FIRST = prepared("r10", "2026-11-25T12:00:00Z", "一つ目", "sess-1");
+  const SECOND = prepared("r11", "2026-11-25T12:00:01Z", "二つ目", "sess-2");
 
-  let items: (typeof FIRST)[] = [];
+  let items: AppNotification[] = [];
+  let results: KeywordResult[] = [];
+  let events: CustomEvent[] = [];
+  const listener = (event: Event) => events.push(event as CustomEvent);
 
   beforeEach(() => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    vi.spyOn(Math, "random").mockReturnValue(1); // やり直しの待ち = 500ms
     FakeEventSource.last = null;
     vi.stubGlobal("EventSource", FakeEventSource);
     items = [];
+    results = [];
+    events = [];
+    window.addEventListener("pickup-handoff", listener);
     api({
       "GET /api/notifications": () => json(200, { unread: items.length, items }),
+      "GET /api/keyword-results": () => json(200, results),
     });
   });
 
   afterEach(() => {
     vi.useRealTimers();
-    localStorage.clear();
+    window.removeEventListener("pickup-handoff", listener);
     delete document.documentElement.dataset.pickupExtension;
   });
 
-  const source = () => FakeEventSource.last as FakeEventSource;
   const tick = (ms = 1_000) => act(() => vi.advanceTimersByTimeAsync(ms));
-  const dialog = () => screen.queryByRole("region", { name: "確認画面への引き継ぎ" });
   const line = () => screen.getByRole("region", { name: "自動" });
+  const cookies = () => events.map((event) => event.detail.cookieValue);
 
-  async function arrive(...notes: (typeof FIRST)[]) {
-    items = [...notes, ...items];
+  async function arrive(...added: KeywordResult[]) {
+    results = [...added, ...results];
     await tick();
   }
 
-  // スイッチ ON で画面を開き、「自動」タブを表示して、一つ目の自動の引き継ぎが始まるまで進める
-  async function startAutoOnAutoTab() {
-    saveAutoOpen(true);
+  async function openAutoTab() {
     await ready();
+    await tick(); // 最初の取得（記録だけ）を済ませる
     fireEvent.click(screen.getByRole("tab", { name: /自動/ }));
-    await arrive(FIRST);
-    await waitFor(() => expect(FakeEventSource.last).not.toBeNull());
-    return source();
   }
 
-  const turnSwitchOff = async () =>
-    fireEvent.click(await screen.findByRole("switch", { name: "新着通知で自動で確認画面を開く" }));
-
-  it("opens the newest new arrival automatically when the switch is on", async () => {
-    saveAutoOpen(true);
-    await ready();
+  it("hands a new handoff to the extension and says so in one line", async () => {
+    document.documentElement.dataset.pickupExtension = "1";
+    await openAutoTab();
 
     await arrive(FIRST);
 
-    await waitFor(() => expect(FakeEventSource.last).not.toBeNull());
-    expect(source().url).toContain("product_id=111");
-    expect(source().url).toContain("auto=true");
+    await waitFor(() => expect(cookies()).toEqual(["sess-1"]));
+    expect(line()).toHaveTextContent("自動: 一つ目（2,200円） の確認画面を開きました");
+    expect(FakeEventSource.last).toBeNull(); // 画面からは確認画面へ進めない
   });
 
-  it("does nothing when the switch is off", async () => {
+  it("hands off on any tab, not only the auto tab", async () => {
+    document.documentElement.dataset.pickupExtension = "1";
     await ready();
-
-    await arrive(FIRST);
     await tick();
 
-    expect(FakeEventSource.last).toBeNull();
+    await arrive(FIRST);
+
+    await waitFor(() => expect(cookies()).toEqual(["sess-1"]));
+    expect(screen.queryByRole("region", { name: "自動" })).toBeNull(); // 「商品を探す」のまま
   });
 
-  it("also opens an unread new arrival that is already there when the page opens", async () => {
-    saveAutoOpen(true);
-    items = [FIRST];
-    await ready();
-
-    await waitFor(() => expect(FakeEventSource.last).not.toBeNull());
-    expect(source().url).toContain("product_id=111");
-  });
-
-  it("runs an auto handoff without the progress dialog and shows one line instead", async () => {
-    await startAutoOnAutoTab();
-
-    expect(dialog()).toBeNull();
-    expect(line()).toHaveTextContent("自動: 新着: 一つ目 を引き継ぎ中");
-  });
-
-  it("shows the reached confirmation in the line when nothing is queued", async () => {
+  it("hands off every new one, oldest first, and never the same one twice", async () => {
     document.documentElement.dataset.pickupExtension = "1";
-    const first = await startAutoOnAutoTab();
+    await openAutoTab();
 
-    first.emit("done", HANDOFF);
+    await arrive(SECOND, FIRST);
+    await tick();
+    await tick();
 
-    await waitFor(() =>
-      expect(line()).toHaveTextContent("自動: 新着: 一つ目 の確認画面を開きました"),
-    );
-    expect(dialog()).toBeNull();
+    await waitFor(() => expect(cookies()).toEqual(["sess-1", "sess-2"]));
+    expect(line()).toHaveTextContent("自動: 二つ目（2,200円） の確認画面を開きました");
   });
 
-  it("opens the next right after reaching the confirmation, without closing anything", async () => {
-    const first = await startAutoOnAutoTab();
-    await arrive(SECOND);
-    expect(source()).toBe(first); // 実行中は次を開かない
-    expect(line()).toHaveTextContent("順番待ち 1件");
+  it("does not hand off what was already there when the page opens", async () => {
+    document.documentElement.dataset.pickupExtension = "1";
+    results = [FIRST];
 
-    first.emit("done", HANDOFF);
+    await openAutoTab();
+    await tick();
 
-    await waitFor(() => expect(source()).not.toBe(first));
-    expect(source().url).toContain("product_id=222");
-    expect(line()).toHaveTextContent("自動: 新着: 二つ目 を引き継ぎ中");
-  });
-
-  it("opens the next right after a sell-out", async () => {
-    const first = await startAutoOnAutoTab();
-    await arrive(SECOND);
-
-    first.emit("error", { reason: "not_purchasable" });
-
-    await waitFor(() => expect(source()).not.toBe(first));
-    expect(source().url).toContain("product_id=222");
-  });
-
-  it("says it was sold out when nothing is queued", async () => {
-    const first = await startAutoOnAutoTab();
-
-    first.emit("error", { reason: "not_purchasable" });
-
-    await waitFor(() => expect(line()).toHaveTextContent("自動: 新着: 一つ目 は売り切れでした"));
+    expect(cookies()).toEqual([]);
   });
 
   it("says the confirmation could not be opened without the extension", async () => {
-    // テスト環境に拡張は無い
-    const first = await startAutoOnAutoTab();
+    await openAutoTab();
 
-    first.emit("done", HANDOFF);
+    await arrive(FIRST);
 
     await waitFor(() =>
       expect(line()).toHaveTextContent(
-        "自動: 新着: 一つ目 の確認画面を開けませんでした（拡張機能が入っていません）",
+        "自動: 一つ目（2,200円） の確認画面を開けませんでした（拡張機能が入っていません）",
       ),
     );
+    expect(cookies()).toEqual([]);
   });
 
-  it("locks the manual open button while an auto handoff runs", async () => {
-    const first = await startAutoOnAutoTab();
+  it("does not hand off a failure but lists it", async () => {
+    document.documentElement.dataset.pickupExtension = "1";
+    await openAutoTab();
 
-    expect(within(line()).getByRole("button", { name: "確認画面を開く" })).toBeDisabled();
+    await arrive(RESULT_FAILED);
 
-    first.emit("error", { reason: "login_failed" });
-    await waitFor(() =>
-      expect(within(line()).getByRole("button", { name: "確認画面を開く" })).toBeEnabled(),
-    );
-  });
-
-  it("does not restart when the login fails and says it failed", async () => {
-    const first = await startAutoOnAutoTab();
-
-    first.emit("error", { reason: "login_failed" });
-    await tick(1_000);
-
-    expect(source()).toBe(first);
-    expect(line()).toHaveTextContent("自動: 新着: 一つ目 の引き継ぎに失敗しました（login_failed）");
-    expect(dialog()).toBeNull();
-  });
-
-  it("restarts a busy auto handoff again and again until it ends otherwise", async () => {
-    await startAutoOnAutoTab();
-
-    for (const reason of ["timeout", "upstream_error", "timeout", "timeout"]) {
-      const before = source();
-      before.emit("error", { reason });
-      await tick(500);
-      await waitFor(() => expect(source()).not.toBe(before));
-      expect(source().url).toContain("product_id=111");
-      expect(source().url).toContain("auto=true");
-    }
-    expect(line()).toHaveTextContent("（混雑のためやり直し 5回目）");
-    expect(dialog()).toBeNull();
-  });
-
-  it("does not restart a manual handoff and shows its dialog", async () => {
-    items = [FIRST];
-    await ready();
-    fireEvent.click(screen.getByRole("tab", { name: /自動/ }));
-    fireEvent.click(await screen.findByRole("button", { name: "確認画面を開く" }));
-    await waitFor(() => expect(FakeEventSource.last).not.toBeNull());
-    const manual = source();
-    expect(dialog()).not.toBeNull();
-
-    manual.emit("error", { reason: "timeout" });
-    await tick(1_000);
-
-    expect(source()).toBe(manual);
-  });
-
-  it("turning the switch off stops the running auto handoff, empties the queue and clears the line", async () => {
-    const first = await startAutoOnAutoTab();
-    await arrive(SECOND);
-
-    await turnSwitchOff();
-    await tick();
-
-    expect(first.closed).toBe(true);
-    expect(source()).toBe(first); // 次も開かない
+    await waitFor(() => expect(line()).toHaveTextContent("売り切れ"));
+    expect(cookies()).toEqual([]);
     expect(line()).not.toHaveTextContent("自動:");
   });
 
-  it("turning the switch off while waiting to restart stops the restart", async () => {
-    const first = await startAutoOnAutoTab();
+  it("has no switch any more", async () => {
+    await openAutoTab();
 
-    first.emit("error", { reason: "timeout" });
-    await turnSwitchOff();
-    await tick(1_000);
+    expect(screen.queryByRole("switch", { name: "新着通知で自動で確認画面を開く" })).toBeNull();
+    expect(line()).toHaveTextContent("ワーカーが見つけしだい確認画面まで進めます");
+  });
 
-    expect(source()).toBe(first);
+  it("still opens an old new-arrival notification by hand with the progress dialog", async () => {
+    items = [NOTE_NEW_ARRIVAL];
+    await openAutoTab();
+
+    fireEvent.click(await screen.findByRole("button", { name: "確認画面を開く" }));
+
+    await waitFor(() => expect(FakeEventSource.last).not.toBeNull());
+    expect(screen.getByRole("region", { name: "確認画面への引き継ぎ" })).toBeInTheDocument();
+    expect((FakeEventSource.last as FakeEventSource).url).not.toContain("auto=");
   });
 
   it("refreshes the unread count right after marking all as read", async () => {
     let unread = 1;
     api({
-      "GET /api/notifications": () => json(200, { unread, items: [FIRST] }),
+      "GET /api/notifications": () => json(200, { unread, items: [NOTE_NEW_ARRIVAL] }),
       "POST /api/notifications/read": () => {
         unread = 0;
         return json(200, { unread: 0 });
       },
     });
-    await ready();
-    fireEvent.click(screen.getByRole("tab", { name: /自動/ }));
+    await openAutoTab();
     await screen.findByText("未読 1");
 
     fireEvent.click(screen.getByRole("button", { name: "すべて既読にする" }));

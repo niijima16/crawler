@@ -9,12 +9,14 @@ from fastapi.testclient import TestClient
 
 from spider.application.favorites import FavoriteDeps
 from spider.application.keyword_favorites import KeywordFavoriteDeps
+from spider.application.keyword_results import KeywordMemory
 from spider.application.ports import LoginFailed, UpstreamError
 from spider.application.preview import CheckoutParsers, PreviewConfig
 from spider.application.retry import PreviewRuntime
 from spider.application.use_cases import SALES_HISTORY_URL, ProductNotFound
 from spider.domain.account import Account, Notification
-from spider.domain.keyword_favorite import GENRES, Genre
+from spider.domain.keyword_favorite import GENRES, Genre, KeywordResult, KeywordResultKind
+from spider.domain.product import Handoff
 from spider.infrastructure.history_parser import extract_orders
 from spider.infrastructure.product_parser import extract_latest_product_name
 from spider.infrastructure.product_parsers import (
@@ -114,6 +116,8 @@ def _deps(
     repos: MemoryRepos | None = None,
     categories: list[Genre] | None = None,
     consent_assistant: Any = None,
+    keyword_memory: KeywordMemory | None = None,
+    background: Any = None,
 ) -> Dependencies:
     clock = FakeTime()
     shared_repos = repos or MemoryRepos()
@@ -144,6 +148,8 @@ def _deps(
         keyword_deps=_keyword_deps(shared_repos, categories),
         on_startup=_noop,
         consent_assistant=consent_assistant,
+        keyword_memory=keyword_memory or KeywordMemory(),
+        background=background,
     )
 
 
@@ -877,6 +883,61 @@ def test_notifications_include_product_and_payment_for_new_arrivals() -> None:
     assert item["product_id"] == 807736 and item["payment_method"] == "8"
 
 
+def test_keyword_results_are_listed_newest_first_with_the_session() -> None:
+    memory = KeywordMemory()
+    handoff = Handoff(
+        cookie_name="PHPSESSID",
+        cookie_value="sess-xyz",
+        confirm_url="https://www.dollyteria.com/cart/confirm",
+    )
+    cases: list[tuple[str, KeywordResultKind, int, Handoff | None]] = [
+        ("r1", "handoff_failed", 1, None),
+        ("r2", "handoff_ready", 2, handoff),
+    ]
+    for rid, kind, minute, session in cases:
+        memory.add(
+            KeywordResult(
+                id=rid,
+                favorite_id="k1",
+                kind=kind,
+                message=f"結果 {rid}",
+                created_at=datetime(2026, 12, 6, 12, minute, tzinfo=UTC),
+                product_id=807736,
+                payment_method="8",
+                handoff=session,
+            )
+        )
+    with _app(Factory(), keyword_memory=memory) as client:
+        items = client.get("/api/keyword-results").json()
+
+    assert [item["id"] for item in items] == ["r2", "r1"]
+    assert items[0]["handoff"]["cookie_value"] == "sess-xyz"
+    assert items[1]["handoff"] is None
+
+
+def test_keyword_results_are_empty_at_first() -> None:
+    with _app(Factory()) as client:
+        assert client.get("/api/keyword-results").json() == []
+
+
+def test_the_background_work_starts_with_the_app_and_stops_with_it() -> None:
+    events: list[str] = []
+
+    async def background() -> None:
+        events.append("started")
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            events.append("stopped")
+            raise
+
+    with _app(Factory(), background=background) as client:
+        client.get("/api/healthz")
+        assert events == ["started"]
+
+    assert events == ["started", "stopped"]
+
+
 def _note(nid: str) -> Notification:
     return Notification(
         id=nid,
@@ -956,17 +1017,6 @@ def _stream(site: FakeSite, **extra: str) -> str:
         )
     text: str = response.text
     return text
-
-
-def test_auto_stream_keeps_retrying_the_failed_step_past_the_normal_deadline() -> None:
-    site = FakeSite(
-        hook=_busy_confirm(100)
-    )  # 0.5秒×100 = 50秒（テストの通常の制限時間 30秒を超える）
-
-    text = _stream(site, auto="true")
-
-    assert "event: done" in text
-    assert len(site.requests("LOGIN", "login")) == 1  # ログインからやり直していない
 
 
 def test_manual_stream_still_times_out_on_the_normal_deadline() -> None:

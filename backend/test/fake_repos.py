@@ -195,26 +195,6 @@ class MemoryKeywordFavorites:
         for fid in [f.id for f in self._items.values() if f.account_id == account_id]:
             await self.delete(fid)
 
-    async def claim_product(self, favorite_id: str, product_id: int) -> bool:
-        seen = self._seen.setdefault(favorite_id, set())
-        if product_id in seen:
-            return False
-        self._writes.count += 1
-        seen.add(product_id)
-        return True
-
-    async def release_product(self, favorite_id: str, product_id: int) -> None:
-        self._writes.count += 1
-        self._seen.get(favorite_id, set()).discard(product_id)
-
-    async def bump_new_arrival(self, favorite_id: str) -> None:
-        current = self._items.get(favorite_id)
-        if current is not None:
-            self._writes.count += 1
-            self._items[favorite_id] = current.model_copy(
-                update={"new_arrival_count": current.new_arrival_count + 1}
-            )
-
     def seed_seen(self, favorite_id: str, product_ids: set[int]) -> None:
         self._seen.setdefault(favorite_id, set()).update(product_ids)
 

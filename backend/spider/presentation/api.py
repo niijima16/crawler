@@ -1,9 +1,8 @@
 import asyncio
-import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime
-from typing import Annotated, NamedTuple
+from typing import Annotated, Any, NamedTuple
 
 from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -14,6 +13,7 @@ from spider.application import favorites as favorite_cases
 from spider.application import keyword_favorites as keyword_cases
 from spider.application.favorites import FavoriteDeps
 from spider.application.keyword_favorites import KeywordFavoriteDeps
+from spider.application.keyword_results import KeywordMemory
 from spider.application.login import check_login
 from spider.application.ports import (
     ConfirmPageAssistant,
@@ -34,15 +34,14 @@ from spider.application.ports import (
     UpstreamError,
 )
 from spider.application.preview import (
-    AUTO_HANDOFF_DEADLINE_SECONDS,
-    AUTO_HANDOFF_MAX_DELAY_SECONDS,
     CONFIRM_URL,
     CheckoutParsers,
     PreviewConfig,
+    assist_quietly,
     store_pickup_preview,
 )
 from spider.application.products import get_product, search_products
-from spider.application.retry import PreviewRuntime, backoff_delay, jitter_delay
+from spider.application.retry import PreviewRuntime
 from spider.application.use_cases import (
     ProductNotFound,
     get_latest_product_name,
@@ -50,7 +49,12 @@ from spider.application.use_cases import (
 )
 from spider.domain.account import Account, Notification
 from spider.domain.favorite import Favorite
-from spider.domain.keyword_favorite import DEFAULT_GENRE_ID, Genre, KeywordFavorite
+from spider.domain.keyword_favorite import (
+    DEFAULT_GENRE_ID,
+    Genre,
+    KeywordFavorite,
+    KeywordResult,
+)
 from spider.domain.order import Order
 from spider.domain.payment import DEFAULT_PAYMENT_METHOD_ID, PAYMENT_METHODS, PaymentMethod
 from spider.domain.product import PreviewStep, ProductSummary, StorePickupResult
@@ -73,8 +77,11 @@ class Dependencies(NamedTuple):
     login_deadline_seconds: float
     favorite_deps: FavoriteDeps
     keyword_deps: KeywordFavoriteDeps
+    keyword_memory: KeywordMemory
     on_startup: Callable[[], Awaitable[None]]
     consent_assistant: ConfirmPageAssistant | None = None
+    # 起動時に始め、終了時に止める処理（監視ループ）。テストでは None
+    background: Callable[[], Coroutine[Any, Any, None]] | None = None
 
 
 class LatestProduct(BaseModel):
@@ -178,16 +185,6 @@ def _json_reason(error: Exception) -> str:
     return f'{{"reason":"{reason}"}}'
 
 
-logger = logging.getLogger(__name__)
-
-
-async def _assist_quietly(assistant: ConfirmPageAssistant, confirm_url: str) -> None:
-    try:
-        await assistant.assist(confirm_url)
-    except Exception:  # noqa: BLE001 - 補助機能なので、失敗はログだけにする
-        logger.exception("同意チェックの自動入力に失敗した")
-
-
 def create_app(deps: Dependencies) -> FastAPI:
     # 引き継ぎ時の同意チェック（バックグラウンド）。参照を持って途中で GC されないようにする
     assisting: set[asyncio.Task[None]] = set()
@@ -196,7 +193,7 @@ def create_app(deps: Dependencies) -> FastAPI:
         # 拡張はタブをすぐ開くので、引き継ぎを始めた時点で接続し、既存のタブを記録させておく
         if deps.consent_assistant is None:
             return None
-        task = asyncio.create_task(_assist_quietly(deps.consent_assistant, CONFIRM_URL))
+        task = asyncio.create_task(assist_quietly(deps.consent_assistant, CONFIRM_URL))
         assisting.add(task)
         task.add_done_callback(assisting.discard)
         return task
@@ -206,9 +203,14 @@ def create_app(deps: Dependencies) -> FastAPI:
         await deps.on_startup()
         shared = deps.client_factory()
         app.state.shared_client = shared
+        background = asyncio.create_task(deps.background()) if deps.background else None
         try:
             yield
         finally:
+            if background is not None:
+                background.cancel()
+                with suppress(asyncio.CancelledError):
+                    await background
             await shared.aclose()
 
     async def new_client() -> AsyncIterator[SiteClient]:
@@ -313,7 +315,7 @@ def create_app(deps: Dependencies) -> FastAPI:
 
     @router.get("/store-pickup-preview/stream")
     async def preview_stream(
-        account_id: str, product_id: int, payment_method: str, auto: bool = False
+        account_id: str, product_id: int, payment_method: str
     ) -> StreamingResponse:
         # 引き継ぎ（確認画面まで）の進捗を SSE で逐次流す。
         # 資格情報の解決はここで行う（失敗は通常のHTTPエラーになる）。
@@ -334,15 +336,7 @@ def create_app(deps: Dependencies) -> FastAPI:
                 result = await store_pickup_preview(
                     client_factory=deps.client_factory,
                     parsers=deps.checkout_parsers,
-                    # auto: 新着通知から自動で開いた引き継ぎ（長く粘る）
-                    config=deps.preview_config._replace(
-                        parallelism=1,
-                        deadline_seconds=(
-                            AUTO_HANDOFF_DEADLINE_SECONDS
-                            if auto
-                            else deps.preview_config.deadline_seconds
-                        ),
-                    ),
+                    config=deps.preview_config._replace(parallelism=1),
                     runtime=deps.runtime,
                     email=email,
                     password=password,
@@ -350,9 +344,6 @@ def create_app(deps: Dependencies) -> FastAPI:
                     payment_method_id=payment_method,
                     submit_order=False,
                     handoff=True,
-                    retry_delay=(
-                        jitter_delay(AUTO_HANDOFF_MAX_DELAY_SECONDS) if auto else backoff_delay
-                    ),
                     on_step=on_step,
                 )
                 handoff = result.handoff
@@ -451,6 +442,10 @@ def create_app(deps: Dependencies) -> FastAPI:
     @router.delete("/notifications", status_code=204)
     async def delete_all_notifications() -> None:
         await favorite_cases.delete_all_notifications(cases)
+
+    @router.get("/keyword-results")
+    async def keyword_results() -> list[KeywordResult]:
+        return deps.keyword_memory.list()
 
     async def auto_purchase_state() -> AutoPurchaseState:
         status = await favorite_cases.auto_purchase_status(

@@ -440,41 +440,6 @@ class DynamoKeywordFavorites:
         for favorite in await self.list_all(account_id):
             await self.delete(favorite.id)
 
-    async def claim_product(self, favorite_id: str, product_id: int) -> bool:
-        if not favorite_id:
-            return False
-        try:
-            await asyncio.to_thread(
-                self._table.update_item,
-                Key={"id": favorite_id},
-                UpdateExpression="ADD seen_product_ids :p",
-                ConditionExpression=(
-                    "attribute_not_exists(seen_product_ids) OR NOT contains(seen_product_ids, :pid)"
-                ),
-                ExpressionAttributeValues={":p": {product_id}, ":pid": product_id},
-            )
-        except ClientError as error:
-            if _condition_failed(error):
-                return False
-            raise
-        return True
-
-    async def release_product(self, favorite_id: str, product_id: int) -> None:
-        await asyncio.to_thread(
-            self._table.update_item,
-            Key={"id": favorite_id},
-            UpdateExpression="DELETE seen_product_ids :p",
-            ExpressionAttributeValues={":p": {product_id}},
-        )
-
-    async def bump_new_arrival(self, favorite_id: str) -> None:
-        await asyncio.to_thread(
-            self._table.update_item,
-            Key={"id": favorite_id},
-            UpdateExpression="SET new_arrival_count = new_arrival_count + :one",
-            ExpressionAttributeValues={":one": 1},
-        )
-
 
 class DynamoRepositories(NamedTuple):
     accounts: DynamoAccounts

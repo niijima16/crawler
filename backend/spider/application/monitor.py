@@ -1,11 +1,15 @@
-from collections.abc import Callable
+import asyncio
+import logging
+from collections.abc import Callable, Coroutine
 from datetime import datetime, timedelta
 from functools import partial
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
+from spider.application.keyword_results import KeywordMemory
 from spider.application.ports import (
     AccountRepository,
     Clock,
+    ConfirmPageAssistant,
     FavoriteRepository,
     KeywordFavoriteRepository,
     LoginFailed,
@@ -20,16 +24,51 @@ from spider.application.ports import (
     UnsupportedPaymentMethod,
     UpstreamError,
 )
-from spider.application.preview import CheckoutParsers, PreviewConfig, store_pickup_preview
-from spider.application.products import search_products
-from spider.application.retry import PreviewRuntime, backoff_delay, fixed_delay, retrying
+from spider.application.preview import (
+    AUTO_HANDOFF_DEADLINE_SECONDS,
+    AUTO_HANDOFF_MAX_DELAY_SECONDS,
+    CheckoutParsers,
+    PreviewConfig,
+    assist_quietly,
+    store_pickup_preview,
+)
+from spider.application.products import search_in_stock
+from spider.application.retry import (
+    PreviewRuntime,
+    backoff_delay,
+    fixed_delay,
+    jitter_delay,
+    retrying,
+)
+from spider.application.schedule import BURST_INTERVAL_SECONDS
 from spider.application.use_cases import SITE, ProductNotFound
 from spider.domain.account import Notification, NotificationKind
 from spider.domain.favorite import Favorite, FavoriteState
-from spider.domain.keyword_favorite import KeywordFavorite
-from spider.domain.product import OrderResult, ProductSummary
+from spider.domain.keyword_favorite import KeywordFavorite, KeywordResult, KeywordResultKind
+from spider.domain.product import Handoff, OrderResult, ProductSummary
 
 HEARTBEAT_INTERVAL_SECONDS = 300
+
+log = logging.getLogger(__name__)
+
+
+class SessionPool:
+    """21時に使う、アカウントごとのログイン済みセッション（事前ログイン）。"""
+
+    def __init__(self) -> None:
+        self._by_account: dict[str, list[SiteClient]] = {}
+
+    def add(self, account_id: str, client: SiteClient) -> None:
+        self._by_account.setdefault(account_id, []).append(client)
+
+    def take(self, account_id: str) -> list[SiteClient]:
+        """そのアカウントのセッションの一覧（使う側が取り出す。残りはプールに残る）。"""
+        return self._by_account.setdefault(account_id, [])
+
+    def drain(self) -> list[SiteClient]:
+        clients = [c for cs in self._by_account.values() for c in cs]
+        self._by_account.clear()
+        return clients
 
 
 class MonitorDeps(NamedTuple):
@@ -53,6 +92,10 @@ class MonitorDeps(NamedTuple):
     extract_product_ids: Callable[[str], set[int]]
     extract_category_ids: Callable[[str], set[int]]
     new_id: Callable[[], str]
+    consent_assistant: ConfirmPageAssistant | None
+    spawn: Callable[[Coroutine[Any, Any, None]], None]  # 待たずにバックグラウンドで動かす
+    sessions: SessionPool
+    keyword_memory: KeywordMemory  # キーワード監視の処理済み・結果（DB には書かない）
 
 
 async def check_tick(deps: MonitorDeps) -> bool:
@@ -64,7 +107,10 @@ async def check_tick(deps: MonitorDeps) -> bool:
 
 
 async def nightly_check(deps: MonitorDeps) -> bool:
-    """毎晩21時（JST）の確認。混雑に備え、リトライと複数セッションの競争でする。"""
+    """毎晩21時（JST）の商品お気に入りの確認。混雑に備え、リトライと複数セッションの競争でする。
+
+    キーワードお気に入りは、21時の連射（burst_search）が受け持つ。
+    """
     return await _run(deps, nightly=True)
 
 
@@ -86,7 +132,9 @@ async def _run(deps: MonitorDeps, *, nightly: bool) -> bool:
                 await _check_favorite(deps, client, favorite, nightly)
         finally:
             await client.aclose()
-    return await _check_keyword_favorites(deps, nightly)
+    if nightly:
+        return False
+    return await _check_keyword_favorites(deps)
 
 
 async def _heartbeat(deps: MonitorDeps, now: datetime) -> None:
@@ -297,99 +345,264 @@ async def _record(
         )
 
 
-async def _check_keyword_favorites(deps: MonitorDeps, nightly: bool) -> bool:
-    """キーワードお気に入りの新着を検知して通知する（・送信はしない）。
+def _every_burst_interval(attempt: int, rng: Callable[[], float]) -> float:
+    """21時のやり直しの間隔（200ms。伸ばさない）。"""
+    return BURST_INTERVAL_SECONDS
 
-    サイトはキーワード付きの検索でジャンルを無視するため、新着候補は商品ページのパンくずで
-    ジャンルを確かめる。確かめられなかった商品があれば True（すぐに監視をやり直す）を返す。
+
+async def _search(
+    deps: MonitorDeps, client: SiteClient, favorite: KeywordFavorite
+) -> list[ProductSummary]:
+    return await search_in_stock(
+        client,
+        favorite.keyword,
+        deps.extract_search_results,
+        deps.extract_product_ids,
+        favorite.category_id,
+    )
+
+
+async def _check_keyword_favorites(deps: MonitorDeps) -> bool:
+    """キーワードお気に入りの新着を見つけ、確認画面まで進める処理をバックグラウンドで始める。
+
+    確かめられなかった新着候補があれば True（すぐに監視をやり直す）を返す。
     """
-    delay = fixed_delay(deps.nightly_retry_interval_seconds) if nightly else backoff_delay
-    deadline = deps.preview_config.deadline_seconds if nightly else deps.tick_deadline_seconds
     retry = False
     for favorite in await deps.keyword_favorites.list_enabled():
         client = deps.client_factory()
-
-        async def do_search(
-            c: SiteClient = client, f: KeywordFavorite = favorite
-        ) -> list[ProductSummary]:
-            return await search_products(
-                c, f.keyword, deps.extract_search_results, deps.extract_product_ids, f.category_id
-            )
-
         try:
-            results = await retrying(
-                do_search,
-                runtime=deps.runtime,
-                deadline_at=deps.runtime.now() + deadline,
-                delay=delay,
-            )
-        except (UpstreamError, PreviewTimeout):
-            await client.aclose()
-            continue  # 一時的なエラーは、通知も seen 更新もせず次回に任せる
-        try:
+            try:
+                results = await retrying(
+                    partial(_search, deps, client, favorite),
+                    runtime=deps.runtime,
+                    deadline_at=deps.runtime.now() + deps.tick_deadline_seconds,
+                )
+            except PreviewTimeout:
+                continue  # 一時的なエラーは、seen を更新せず次回に任せる
             for product in results:
-                if not product.in_stock:
-                    continue  # 可能でない新着は seen に入れず持ち越す
-                if not await deps.keyword_favorites.claim_product(favorite.id, product.product_id):
-                    continue  # すでに通知済み
-                try:
-                    page = await retrying(
-                        partial(client.get, f"{SITE}/product/{product.product_id}"),
-                        runtime=deps.runtime,
-                        deadline_at=deps.runtime.now() + deadline,
-                        delay=delay,
-                    )
-                except PreviewTimeout:
-                    # 確かめられなかったので通知せず、seen から外してすぐにやり直す。
-                    # 残りの候補もやり直しで確かめるので、ここで打ち切る（まだ claim していない）
-                    await deps.keyword_favorites.release_product(favorite.id, product.product_id)
+                if await _take(deps, client, favorite, product, nightly=False):
                     retry = True
-                    break
-                except ProductNotFound:
-                    continue
-                if favorite.category_id not in deps.extract_category_ids(page):
-                    continue  # 別ジャンルの同名商品（seen には残し、開き直さない）
-                cap = favorite.price_cap_yen
-                if cap is not None and product.price_yen > cap:
-                    await _notify_arrival(
-                        deps,
-                        favorite,
-                        "skipped_price_cap",
-                        f"新着が価格上限を超えているためスキップ: {product.name}"
-                        f"（{product.price_yen:,}円 > 上限 {cap:,}円）",
-                        product,
-                    )
-                else:
-                    await _notify_arrival(
-                        deps,
-                        favorite,
-                        "new_arrival",
-                        f"新着あり: {product.name}（{product.price_yen:,}円・"
-                        f"キーワード「{favorite.keyword}」）",
-                        product,
-                    )
-                    await deps.keyword_favorites.bump_new_arrival(favorite.id)
+                    break  # 残りの候補もやり直しで確かめる（まだ claim していない）
         finally:
             await client.aclose()
     return retry
 
 
-async def _notify_arrival(
+async def burst_search(deps: MonitorDeps) -> None:
+    """21時の連射の1回分。お気に入りごとに新しいセッションで1回だけ検索する。
+
+    503 はやり直さない（200ms 後の次の連射がやり直しになる）。
+    """
+    if not await deps.settings.auto_purchase_enabled():
+        return
+    favorites = await deps.keyword_favorites.list_enabled()
+    await asyncio.gather(*(_burst_one(deps, favorite) for favorite in favorites))
+
+
+async def _burst_one(deps: MonitorDeps, favorite: KeywordFavorite) -> None:
+    client = deps.client_factory()
+    try:
+        try:
+            results = await _search(deps, client, favorite)
+        except UpstreamError:
+            return
+        for product in results:
+            if await _take(deps, client, favorite, product, nightly=True):
+                return
+    finally:
+        await client.aclose()
+
+
+async def _take(
+    deps: MonitorDeps,
+    client: SiteClient,
+    favorite: KeywordFavorite,
+    product: ProductSummary,
+    *,
+    nightly: bool,
+) -> bool:
+    """在庫ありの新着候補を確かめ、確認画面まで進める処理を投げる（待たない）。
+
+    サイトはキーワード付きの検索でジャンルを無視するため、商品ページのパンくずでジャンルを
+    確かめる。確かめられなかったら seen から外して True を返す。
+    """
+    if not deps.keyword_memory.claim(favorite.id, product.product_id):
+        return False  # すでに処理済み
+    deadline = deps.preview_config.deadline_seconds if nightly else deps.tick_deadline_seconds
+    try:
+        page = await retrying(
+            partial(client.get, f"{SITE}/product/{product.product_id}"),
+            runtime=deps.runtime,
+            deadline_at=deps.runtime.now() + deadline,
+            delay=_every_burst_interval if nightly else backoff_delay,
+        )
+    except PreviewTimeout:
+        deps.keyword_memory.release(favorite.id, product.product_id)
+        return True
+    except ProductNotFound:
+        return False
+    if favorite.category_id not in deps.extract_category_ids(page):
+        return False  # 別ジャンルの同名商品（seen には残し、開き直さない）
+    cap = favorite.price_cap_yen
+    if cap is not None and product.price_yen > cap:
+        _record_result(
+            deps,
+            favorite,
+            "skipped_price_cap",
+            f"新着が価格上限を超えているためスキップ: {product.name}"
+            f"（{product.price_yen:,}円 > 上限 {cap:,}円）",
+            product,
+        )
+        return False
+    deps.spawn(_advance(deps, favorite, product, nightly=nightly))
+    return False
+
+
+class _AccountUnavailable(Exception):
+    """アカウントが無い、または資格情報を復号できない。"""
+
+
+def _failure_reason(error: Exception) -> str:
+    if isinstance(error, NotPurchasable):
+        return "売り切れ"
+    if isinstance(error, PreviewTimeout):
+        return "混雑で時間切れ"
+    if isinstance(error, LoginFailed):
+        return "ログインに失敗"
+    if isinstance(error, PaymentMethodUnavailable | UnsupportedPaymentMethod):
+        return "支払方法が選べない"
+    if isinstance(error, ProductNotFound):
+        return "商品が見つからない"
+    if isinstance(error, _AccountUnavailable):
+        return "アカウントの資格情報を読めない"
+    if isinstance(error, UpstreamError):
+        return "サイトのエラー"
+    return "想定外のエラー"
+
+
+async def _advance(
+    deps: MonitorDeps, favorite: KeywordFavorite, product: ProductSummary, *, nightly: bool
+) -> None:
+    """新着を確認画面まで進め、同意チェックの補助を始めてから、成否を通知する。"""
+    label = f"{product.name}（{product.price_yen:,}円）"
+    try:
+        handoff = await _reach_confirmation(deps, favorite, product, nightly)
+    except Exception as error:  # noqa: BLE001 - 何が起きても成否を知らせる
+        if not isinstance(error, (NotPurchasable, PreviewTimeout, LoginFailed)):
+            log.exception("確認画面まで進められなかった")
+        _record_result(
+            deps,
+            favorite,
+            "handoff_failed",
+            f"確認画面まで進められませんでした（{_failure_reason(error)}）: {label}",
+            product,
+        )
+        return
+    # 拡張がタブを開く前に補助を始め、今あるタブを記録させておく（画面が拡張に渡すのは通知の後）
+    if deps.consent_assistant is not None:
+        deps.spawn(assist_quietly(deps.consent_assistant, handoff.confirm_url))
+    _record_result(
+        deps, favorite, "handoff_ready", f"確認画面まで進めました: {label}", product, handoff
+    )
+
+
+async def _reach_confirmation(
+    deps: MonitorDeps, favorite: KeywordFavorite, product: ProductSummary, nightly: bool
+) -> Handoff:
+    found = await deps.accounts.get_with_secret(favorite.account_id)
+    if found is None:
+        raise _AccountUnavailable
+    account, encrypted = found
+    try:
+        password = deps.secret_box.decrypt(encrypted)
+    except SecretBoxError:
+        raise _AccountUnavailable from None
+    config = deps.preview_config._replace(deadline_seconds=AUTO_HANDOFF_DEADLINE_SECONDS)
+    retry_delay: Callable[[int, Callable[[], float]], float]
+    if nightly:
+        config = config._replace(parallelism=deps.nightly_parallelism)
+        retry_delay = _every_burst_interval
+        prelogged: list[SiteClient] | None = deps.sessions.take(favorite.account_id)
+    else:
+        config = config._replace(parallelism=1)
+        retry_delay = jitter_delay(AUTO_HANDOFF_MAX_DELAY_SECONDS)
+        prelogged = None
+    result = await store_pickup_preview(
+        client_factory=deps.client_factory,
+        parsers=deps.checkout_parsers,
+        config=config,
+        runtime=deps.runtime,
+        email=account.email,
+        password=password,
+        product_id=product.product_id,
+        payment_method_id=favorite.payment_method,
+        submit_order=False,
+        handoff=True,
+        retry_delay=retry_delay,
+        prelogged=prelogged,
+    )
+    assert result.handoff is not None  # handoff=True なので必ず入る
+    return result.handoff
+
+
+async def prepare_sessions(deps: MonitorDeps) -> None:
+    """21時の少し前に、有効なキーワードお気に入りのアカウントごとにログインしておく。"""
+    if not await deps.settings.auto_purchase_enabled():
+        return
+    account_ids = {f.account_id for f in await deps.keyword_favorites.list_enabled()}
+    await asyncio.gather(*(_prepare_account(deps, account_id) for account_id in account_ids))
+
+
+async def _prepare_account(deps: MonitorDeps, account_id: str) -> None:
+    found = await deps.accounts.get_with_secret(account_id)
+    if found is None:
+        return
+    account, encrypted = found
+    try:
+        password = deps.secret_box.decrypt(encrypted)
+    except SecretBoxError:
+        return
+
+    async def login() -> None:
+        client = deps.client_factory()
+        try:
+            await retrying(
+                partial(client.login, account.email, password),
+                runtime=deps.runtime,
+                deadline_at=deps.runtime.now() + deps.preview_config.deadline_seconds,
+                delay=_every_burst_interval,
+            )
+        except (LoginFailed, PreviewTimeout):
+            await client.aclose()  # 進めるときに、ログインからやり直す
+            return
+        deps.sessions.add(account_id, client)
+
+    await asyncio.gather(*(login() for _ in range(deps.nightly_parallelism)))
+
+
+async def close_sessions(deps: MonitorDeps) -> None:
+    """21時の連射が終わったら、使わなかったログイン済みのセッションを閉じる。"""
+    for client in deps.sessions.drain():
+        await client.aclose()
+
+
+def _record_result(
     deps: MonitorDeps,
     favorite: KeywordFavorite,
-    kind: NotificationKind,
+    kind: KeywordResultKind,
     message: str,
     product: ProductSummary,
+    handoff: Handoff | None = None,
 ) -> None:
-    await deps.notifications.add(
-        Notification(
+    deps.keyword_memory.add(
+        KeywordResult(
             id=deps.new_id(),
             favorite_id=favorite.id,
             kind=kind,
             message=message,
             created_at=deps.clock.now(),
-            read=False,
             product_id=product.product_id,
             payment_method=favorite.payment_method,
+            handoff=handoff,
         )
     )

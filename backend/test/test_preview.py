@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Callable
+from typing import Any
 
 import pytest
 
@@ -555,3 +556,55 @@ async def test_on_step_reports_retries_with_the_attempt_number() -> None:
 
     login = [s for s in steps if s[0] == "login"]
     assert login == [("login", "started", 1), ("login", "started", 2), ("login", "done", 2)]
+
+
+# --- ログイン済みのセッション（21時の事前ログイン） ---------------------------
+
+
+async def _run_prelogged(site: FakeSite, prelogged: list[Any], parallelism: int) -> None:
+    clock = FakeTime()
+    await store_pickup_preview(
+        client_factory=site.factory,
+        parsers=PARSERS,
+        config=PreviewConfig(
+            parallelism=parallelism,
+            deadline_seconds=60.0,
+            history_deadline_seconds=10.0,
+            allow_order_submit=False,
+        ),
+        runtime=PreviewRuntime(sleep=clock.sleep, rng=lambda: 1.0, now=clock),
+        email="a@dollyteria.test",
+        password="secret-pw",
+        product_id=PID,
+        payment_method_id="8",
+        submit_order=False,
+        handoff=True,
+        prelogged=prelogged,
+    )
+
+
+async def test_prelogged_sessions_skip_the_login() -> None:
+    site = FakeSite()
+    prelogged = [site.factory(), site.factory()]
+
+    await _run_prelogged(site, prelogged, parallelism=2)
+
+    assert site.requests("LOGIN", "login") == []
+    assert len(site.clients) == 2  # 新しいクライアントは作らない
+    assert prelogged == []  # 使った分はプールから取り出される
+
+
+async def test_missing_prelogged_sessions_are_made_with_a_login() -> None:
+    never = asyncio.Event()
+
+    async def hook(index: int, method: str, url: str) -> None:
+        if index == 0:
+            await never.wait()  # ログイン済みのセッションは止まったまま
+
+    site = FakeSite(hook=hook)
+    prelogged = [site.factory()]
+
+    await _run_prelogged(site, prelogged, parallelism=2)
+
+    logins = [index for index, method, _, _ in site.log if method == "LOGIN"]
+    assert logins == [1]  # 足りない1本だけが新しくログインする

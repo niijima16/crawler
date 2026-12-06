@@ -13,7 +13,7 @@ x-backend-env: &backend-env
   # 空なら無効。使うときは .env に AUTO_CONSENT_CDP_URL=http://host.docker.internal:9222
   AUTO_CONSENT_CDP_URL: ${AUTO_CONSENT_CDP_URL:-}
   # 資格情報の暗号化鍵。空なら、ローカル用に自動生成して CREDENTIALS_KEY_FILE に保存する
-  # （backend と worker で共有するボリューム。DB のボリュームと同じ寿命）。指定があれば、そちらを優先する
+  # （ボリューム。DB のボリュームと同じ寿命）。指定があれば、そちらを優先する
   CREDENTIALS_KEY: ${CREDENTIALS_KEY:-}
   CREDENTIALS_KEY_FILE: /secrets/credentials.key
   DYNAMODB_ENDPOINT: http://dynamodb:8000
@@ -39,20 +39,6 @@ services:
     environment: *backend-env
     volumes:
       - app-secrets:/secrets
-    depends_on:
-      dynamodb:
-        condition: service_healthy
-    restart: unless-stopped
-
-  # 1分ごとの監視と、毎晩21時（JST）の確認。画面には出ない
-  worker:
-    build: ./backend
-    command: ["python", "-m", "spider.worker"]
-    environment: *backend-env
-    volumes:
-      - app-secrets:/secrets
-    healthcheck:
-      disable: true
     depends_on:
       dynamodb:
         condition: service_healthy

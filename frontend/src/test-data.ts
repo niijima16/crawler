@@ -5,6 +5,7 @@ import type {
   Favorite,
   Genre,
   KeywordFavorite,
+  KeywordResult,
   PaymentMethod,
   Product,
   StorePickupResult,
@@ -131,4 +132,41 @@ export const NOTE_NEW_ARRIVAL: AppNotification = {
   message: "新着あり: SD/豆本 新商品（2,200円・キーワード「豆本」）",
   created_at: "2026-11-23T21:00:00Z",
   read: false,
+};
+
+export const RESULT_READY: KeywordResult = {
+  id: "r1",
+  favorite_id: "k1",
+  kind: "handoff_ready",
+  product_id: 815572,
+  payment_method: "8",
+  message: "確認画面まで進めました: SD/豆本 新商品（2,200円）",
+  created_at: "2026-11-23T21:00:02Z",
+  handoff: {
+    cookie_name: "PHPSESSID",
+    cookie_value: "sess-xyz",
+    confirm_url: "https://www.dollyteria.com/cart/confirm",
+  },
+};
+
+export const RESULT_FAILED: KeywordResult = {
+  id: "r2",
+  favorite_id: "k1",
+  kind: "handoff_failed",
+  product_id: 815573,
+  payment_method: "8",
+  message: "確認画面まで進められませんでした（売り切れ）: SD/豆本 別商品（2,200円）",
+  created_at: "2026-11-23T21:00:03Z",
+  handoff: null,
+};
+
+export const RESULT_SKIPPED: KeywordResult = {
+  id: "r3",
+  favorite_id: "k1",
+  kind: "skipped_price_cap",
+  product_id: 815574,
+  payment_method: "8",
+  message: "新着が価格上限を超えているためスキップ: SD/豆本 高い商品（9,000円 > 上限 5,000円）",
+  created_at: "2026-11-23T21:00:04Z",
+  handoff: null,
 };

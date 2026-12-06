@@ -63,7 +63,7 @@ async def _account(repos: MemoryRepos, account_id: str = "a1") -> None:
     await repos.accounts.add(Account(id=account_id, label="A", email=f"{account_id}@x.test"), "ENC")
 
 
-async def test_register_does_not_record_a_baseline_so_existing_products_trigger() -> None:
+async def test_register_stores_the_settings() -> None:
     deps, repos = _deps()
     await _account(repos)
 
@@ -71,9 +71,6 @@ async def test_register_does_not_record_a_baseline_so_existing_products_trigger(
 
     assert (fav.keyword, fav.category_id, fav.category_label) == ("豆本", 22, "SuperDollfie > 本体")
     assert (fav.payment_method, fav.price_cap_yen, fav.enabled) == ("8", 3000, True)
-    # 登録時点の商品も seen に入れない＝最初の監視でトリガーする（既存も通知）
-    assert await repos.keyword_favorites.claim_product(fav.id, 775386)
-    assert await repos.keyword_favorites.claim_product(fav.id, 810297)
 
 
 async def test_register_needs_an_existing_account() -> None:

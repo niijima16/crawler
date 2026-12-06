@@ -1,6 +1,9 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
+
+from spider.domain.product import Handoff
 
 
 class Genre(BaseModel):
@@ -46,3 +49,21 @@ class KeywordFavorite(BaseModel):
     enabled: bool
     new_arrival_count: int
     created_at: datetime
+
+
+KeywordResultKind = Literal["handoff_ready", "handoff_failed", "skipped_price_cap"]
+
+
+class KeywordResult(BaseModel):
+    """キーワード監視の結果（DB には書かず、プロセスのメモリにだけ持つ）。"""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    favorite_id: str
+    kind: KeywordResultKind
+    message: str
+    created_at: datetime
+    product_id: int
+    payment_method: str
+    handoff: Handoff | None  # 確認画面まで進めたときの、ブラウザに渡すセッション

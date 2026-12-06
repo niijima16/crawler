@@ -1,6 +1,14 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { NOTE_NEW_ARRIVAL, NOTE_PURCHASED, NOTE_REJECTED, STATUS } from "../test-data";
+import {
+  NOTE_NEW_ARRIVAL,
+  NOTE_PURCHASED,
+  NOTE_REJECTED,
+  RESULT_FAILED,
+  RESULT_READY,
+  RESULT_SKIPPED,
+  STATUS,
+} from "../test-data";
 import { json, mockApi } from "../test-utils";
 import { AutoPurchaseTab } from "./AutoPurchaseTab";
 
@@ -10,7 +18,6 @@ const NOW = new Date("2026-11-22T11:00:00Z");
 function setup(props: Partial<Parameters<typeof AutoPurchaseTab>[0]> = {}) {
   const onChanged = vi.fn();
   const onOpenConfirmation = vi.fn();
-  const onAutoOpenChange = vi.fn();
   render(
     <AutoPurchaseTab
       status={STATUS}
@@ -18,15 +25,13 @@ function setup(props: Partial<Parameters<typeof AutoPurchaseTab>[0]> = {}) {
       now={NOW}
       onChanged={onChanged}
       onOpenConfirmation={onOpenConfirmation}
-      autoOpen={false}
-      onAutoOpenChange={onAutoOpenChange}
+      keywordResults={[]}
       {...props}
     />,
   );
   return {
     onChanged,
     onOpenConfirmation,
-    onAutoOpenChange,
     tab: screen.getByRole("region", { name: "自動" }),
   };
 }
@@ -40,20 +45,36 @@ describe("AutoPurchaseTab", () => {
     expect(screen.getByText("自動: 新着: X の確認画面を開きました")).toBeInTheDocument();
   });
 
-  it("cannot open a confirmation by hand while an auto handoff runs", () => {
-    setup({ manualBlocked: true, notifications: { unread: 1, items: [NOTE_NEW_ARRIVAL] } });
+  it("explains that the monitor advances new arrivals on any tab and has no switch", () => {
+    const { tab } = setup();
 
-    expect(screen.getByRole("button", { name: "確認画面を開く" })).toBeDisabled();
+    expect(tab).toHaveTextContent("ワーカーが見つけしだい確認画面まで進めます");
+    expect(tab).toHaveTextContent(
+      "ツールの画面を開いたままにしてください（どのタブでも動きます。21時は前面に置くと確実です）",
+    );
+    expect(
+      screen.queryByRole("switch", { name: "新着通知で自動で確認画面を開く" }),
+    ).not.toBeInTheDocument();
   });
 
-  it("has a switch to open the confirmation automatically on new arrivals", async () => {
-    const { onAutoOpenChange } = setup();
+  it("lists the keyword results apart from the notifications, without buttons", () => {
+    const { tab } = setup({ keywordResults: [RESULT_READY, RESULT_FAILED, RESULT_SKIPPED] });
 
-    const toggle = screen.getByRole("switch", { name: "新着通知で自動で確認画面を開く" });
-    expect(toggle).not.toBeChecked();
-    await user.click(toggle);
+    const results = within(tab).getByRole("list", { name: "キーワードお気に入りの結果" });
+    expect(within(results).getAllByRole("listitem")).toHaveLength(3);
+    expect(results).toHaveTextContent("確認画面まで進めました: SD/豆本 新商品");
+    expect(results).toHaveTextContent("売り切れ");
+    expect(results).toHaveTextContent("価格上限を超えているためスキップ");
+    expect(within(results).queryByRole("button")).not.toBeInTheDocument();
+    expect(tab).toHaveTextContent("backend を再起動すると消えます");
+    expect(tab).toHaveTextContent("お気に入り（商品）の通知");
+  });
 
-    expect(onAutoOpenChange).toHaveBeenCalledWith(true);
+  it("says there are no keyword results yet", () => {
+    const { tab } = setup();
+
+    expect(tab).toHaveTextContent("キーワードお気に入りの結果");
+    expect(tab).toHaveTextContent("まだありません");
   });
 
   it("shows the time until the nightly check, the worker and the order permission", () => {

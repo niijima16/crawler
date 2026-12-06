@@ -1,8 +1,10 @@
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any, NamedTuple
 
 from spider.application.ports import (
+    ConfirmPageAssistant,
     HandoffAndSubmit,
     NotPurchasable,
     OrderSubmitDisabled,
@@ -26,6 +28,8 @@ from spider.domain.product import (
     StorePickupResult,
 )
 
+logger = logging.getLogger(__name__)
+
 type OnStep = Callable[[PreviewStep], None]
 type Emit = Callable[[PreviewStepName, PreviewStepStatus, int], None]
 
@@ -37,6 +41,14 @@ AUTO_HANDOFF_MAX_DELAY_SECONDS = 0.5
 CONFIRM_URL = f"{SITE}/cart/confirm"
 CUSTOMER_URL = f"{SITE}/cart/customer"
 SHIPPING_URL = f"{SITE}/cart/shipping"
+
+
+async def assist_quietly(assistant: ConfirmPageAssistant, confirm_url: str) -> None:
+    """引き継いだ確認画面の補助（同意チェック）。補助機能なので、失敗はログだけにする。"""
+    try:
+        await assistant.assist(confirm_url)
+    except Exception:  # noqa: BLE001
+        logger.exception("同意チェックの自動入力に失敗した")
 
 
 class CheckoutParsers(NamedTuple):
@@ -102,7 +114,9 @@ async def store_pickup_preview(
     handoff: bool = False,
     retry_delay: Callable[[int, Callable[[], float]], float] = backoff_delay,
     on_step: OnStep | None = None,
+    prelogged: list[SiteClient] | None = None,
 ) -> StorePickupResult:
+    """prelogged: ログイン済みのセッション。あるだけ取り出して使い、ログインを飛ばす。"""
     method = _validate(payment_method_id, submit_order, handoff, config)
     attempts = _Attempts()
     deadline_at = runtime.now() + config.deadline_seconds
@@ -112,10 +126,12 @@ async def store_pickup_preview(
             on_step(PreviewStep(step=step, status=status, attempt=attempt))
 
     async def session() -> _Reached:
-        client = client_factory()
+        logged_in = bool(prelogged)
+        client = prelogged.pop() if prelogged else client_factory()
         try:
             return await _run_session(
                 client,
+                logged_in,
                 parsers,
                 runtime,
                 attempts,
@@ -165,6 +181,7 @@ async def store_pickup_preview(
 
 async def _run_session(
     client: SiteClient,
+    logged_in: bool,
     parsers: CheckoutParsers,
     runtime: PreviewRuntime,
     attempts: _Attempts,
@@ -194,7 +211,8 @@ async def _run_session(
         emit(label, "done", tries.count)
         return result
 
-    await step("login", lambda: client.login(email, password))
+    if not logged_in:
+        await step("login", lambda: client.login(email, password))
     cart = await step(
         "cart",
         lambda: client.post(

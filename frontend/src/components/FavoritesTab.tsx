@@ -294,7 +294,6 @@ function KeywordRow({
               ? "なし"
               : `${favorite.price_cap_yen.toLocaleString("ja-JP")}円`}
           </span>
-          <span>新着: {favorite.new_arrival_count} 件</span>
         </div>
         {editing && (
           <form

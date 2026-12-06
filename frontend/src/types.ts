@@ -71,7 +71,9 @@ export type NotificationKind =
   | "skipped_price_cap"
   | "account_stopped"
   | "submit_disabled"
-  | "new_arrival";
+  | "new_arrival"
+  | "handoff_ready"
+  | "handoff_failed";
 
 export type AppNotification = {
   id: string;
@@ -82,6 +84,8 @@ export type AppNotification = {
   read: boolean;
   product_id: number | null;
   payment_method: string | null;
+  /** worker が確認画面まで進めたときの、ブラウザに渡すセッション */
+  handoff: Handoff | null;
 };
 
 export type NotificationList = { unread: number; items: AppNotification[] };

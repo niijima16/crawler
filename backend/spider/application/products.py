@@ -35,3 +35,16 @@ async def search_products(
         client.get(f"{path}?{query}&available=1"),
     )
     return extract_results(everything, extract_ids(in_stock))
+
+
+async def search_in_stock(
+    client: SiteClient,
+    keyword: str,
+    extract_results: Callable[[str, set[int]], list[ProductSummary]],
+    extract_ids: Callable[[str], set[int]],
+    category_id: int,
+) -> list[ProductSummary]:
+    """在庫ありだけの検索（1リクエスト）。監視では在庫なしを使わないため、これで足りる。"""
+    query = urlencode({"keyword": keyword})
+    page = await client.get(f"{SITE}/product-list/{category_id}?{query}&available=1")
+    return extract_results(page, extract_ids(page))

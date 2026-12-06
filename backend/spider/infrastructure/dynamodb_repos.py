@@ -249,6 +249,8 @@ class DynamoNotifications:
             item["product_id"] = notification.product_id
         if notification.payment_method is not None:
             item["payment_method"] = notification.payment_method
+        if notification.handoff_secret is not None:
+            item["handoff_secret"] = notification.handoff_secret
         await asyncio.to_thread(self._table.put_item, Item=item)
 
     async def list_all(self, limit: int = 50) -> list[Notification]:
@@ -268,6 +270,7 @@ class DynamoNotifications:
                 read=bool(i["read"]),
                 product_id=int(i["product_id"]) if i.get("product_id") is not None else None,
                 payment_method=i.get("payment_method"),
+                handoff_secret=i.get("handoff_secret"),
             )
             for i in response["Items"]
         ]

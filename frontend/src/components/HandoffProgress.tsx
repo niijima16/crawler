@@ -19,9 +19,6 @@ type Props = {
   extensionInstalled: boolean;
   onReady: (handoff: Handoff) => void;
   onClose: () => void;
-  /** 新着通知から自動で開いた引き継ぎ（サーバーに長く粘らせる） */
-  auto?: boolean;
-  onError?: (reason: string) => void;
 };
 
 export function HandoffProgress({
@@ -31,20 +28,16 @@ export function HandoffProgress({
   extensionInstalled,
   onReady,
   onClose,
-  auto = false,
-  onError,
 }: Props) {
   const [states, setStates] = useState<Partial<Record<PreviewStepName, StepState>>>({});
   const [error, setError] = useState<string | null>(null);
   const [finished, setFinished] = useState(false);
   const onReadyRef = useRef(onReady);
   onReadyRef.current = onReady;
-  const onErrorRef = useRef(onError);
-  onErrorRef.current = onError;
 
   useEffect(() => {
     const source = openHandoffStream(
-      { account_id: accountId, product_id: productId, payment_method: paymentMethod, auto },
+      { account_id: accountId, product_id: productId, payment_method: paymentMethod },
       {
         onStep: (step) =>
           setStates((prev) => ({
@@ -58,14 +51,11 @@ export function HandoffProgress({
           setFinished(true);
           onReadyRef.current(handoff);
         },
-        onError: (reason) => {
-          setError(reason);
-          onErrorRef.current?.(reason);
-        },
+        onError: setError,
       },
     );
     return () => source.close();
-  }, [accountId, productId, paymentMethod, auto]);
+  }, [accountId, productId, paymentMethod]);
 
   return (
     <section className="card" aria-label="確認画面への引き継ぎ">

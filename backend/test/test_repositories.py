@@ -227,19 +227,6 @@ async def test_notifications_are_listed_newest_first_with_a_limit(repos: Repos) 
     assert [n.id for n in await repos.notifications.list_all(limit=2)] == ["n3", "n2"]
 
 
-async def test_a_notification_keeps_the_encrypted_handoff(repos: Repos) -> None:
-    note = _note("n1", 1).model_copy(
-        update={"kind": "handoff_ready", "product_id": 7, "handoff_secret": "token-abc"}
-    )
-    await repos.notifications.add(note)
-    await repos.notifications.add(_note("n2", 2))
-
-    listed = {n.id: n for n in await repos.notifications.list_all()}
-    assert listed["n1"].handoff_secret == "token-abc"
-    assert listed["n1"].kind == "handoff_ready"
-    assert listed["n2"].handoff_secret is None
-
-
 async def test_notifications_can_be_marked_read(repos: Repos) -> None:
     await repos.notifications.add(_note("n1", 1))
     await repos.notifications.add(_note("n2", 2, read=True))
@@ -354,58 +341,6 @@ async def test_keyword_favorite_update_and_delete(repos: Repos) -> None:
 
     await repos.keyword_favorites.delete_for_account("a1")
     assert await repos.keyword_favorites.list_all() == []
-
-
-async def test_claim_product_succeeds_once(repos: Repos) -> None:
-    await repos.keyword_favorites.add(_keyword_fav("k1"))
-
-    assert await repos.keyword_favorites.claim_product("k1", 100)
-    assert not await repos.keyword_favorites.claim_product("k1", 100)  # 2回目は失敗
-    assert await repos.keyword_favorites.claim_product("k1", 200)
-
-
-async def test_a_released_product_can_be_claimed_again(repos: Repos) -> None:
-    await repos.keyword_favorites.add(_keyword_fav("k1"))
-    await repos.keyword_favorites.claim_product("k1", 100)
-    await repos.keyword_favorites.claim_product("k1", 200)
-
-    await repos.keyword_favorites.release_product("k1", 100)
-
-    assert await repos.keyword_favorites.claim_product("k1", 100)
-    assert not await repos.keyword_favorites.claim_product("k1", 200)  # ほかは残る
-
-
-async def test_releasing_the_last_product_leaves_it_claimable(repos: Repos) -> None:
-    await repos.keyword_favorites.add(_keyword_fav("k1"))
-    await repos.keyword_favorites.claim_product("k1", 100)
-
-    await repos.keyword_favorites.release_product("k1", 100)
-
-    assert await repos.keyword_favorites.claim_product("k1", 100)
-
-
-async def test_exactly_one_of_two_concurrent_claims_wins_keyword(repos: Repos) -> None:
-    import asyncio  # noqa: PLC0415
-
-    await repos.keyword_favorites.add(_keyword_fav("k1"))
-
-    results = await asyncio.gather(
-        repos.keyword_favorites.claim_product("k1", 100),
-        repos.keyword_favorites.claim_product("k1", 100),
-    )
-
-    assert sorted(results) == [False, True]
-
-
-async def test_bump_new_arrival(repos: Repos) -> None:
-    await repos.keyword_favorites.add(_keyword_fav("k1"))
-
-    await repos.keyword_favorites.bump_new_arrival("k1")
-    await repos.keyword_favorites.bump_new_arrival("k1")
-
-    favorite = await repos.keyword_favorites.get("k1")
-    assert favorite is not None
-    assert favorite.new_arrival_count == 2
 
 
 async def test_notifications_keep_product_and_payment(repos: Repos) -> None:

@@ -137,7 +137,7 @@ describe("FavoritesTab", () => {
 });
 
 describe("FavoritesTab keyword section", () => {
-  it("lists keyword favorites with their genre, state and new-arrival count", () => {
+  it("lists keyword favorites with their genre and state, without a new-arrival count", () => {
     const { keywords } = setup(
       [],
       [keywordFavorite({ price_cap_yen: 3000, new_arrival_count: 2 })],
@@ -146,7 +146,7 @@ describe("FavoritesTab keyword section", () => {
     expect(keywords).toHaveTextContent("「豆本」");
     expect(keywords).toHaveTextContent("ジャンル: SuperDollfie > 本体");
     expect(keywords).toHaveTextContent("価格上限: 3,000円");
-    expect(keywords).toHaveTextContent("新着: 2 件");
+    expect(keywords).not.toHaveTextContent("新着:");
   });
 
   it("shows an empty state", () => {

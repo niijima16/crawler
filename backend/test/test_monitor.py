@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from cryptography.fernet import Fernet
 
+from spider.application.keyword_results import KeywordMemory
 from spider.application.monitor import MonitorDeps, SessionPool, check_tick, nightly_check
 from spider.application.ports import LoginFailed, UpstreamError
 from spider.application.preview import CheckoutParsers, PreviewConfig
@@ -99,6 +100,7 @@ class Env:
             consent_assistant=None,
             spawn=self.spawned.append,
             sessions=SessionPool(),
+            keyword_memory=KeywordMemory(),
         )
 
     def _next_id(self) -> str:

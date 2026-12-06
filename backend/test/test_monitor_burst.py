@@ -4,7 +4,7 @@ import pytest
 
 from spider.application.monitor import burst_search, close_sessions, prepare_sessions
 from spider.application.ports import LoginFailed, UpstreamError
-from spider.domain.account import Notification
+from spider.domain.keyword_favorite import KeywordResult
 from test.fakes import PID, SHIPPING_URL
 from test.keyword_env import KeywordEnv, KeywordSite
 
@@ -18,7 +18,7 @@ async def _env(site: KeywordSite | None = None) -> KeywordEnv:
     return env
 
 
-def _only(notes: list[Notification]) -> Notification:
+def _only(notes: list[KeywordResult]) -> KeywordResult:
     assert len(notes) == 1, notes
     return notes[0]
 
@@ -48,7 +48,7 @@ async def test_a_burst_gives_up_on_503_without_retrying() -> None:
     assert len(env.site.urls("GET", "/product-list/")) == 1  # 次の連射がやり直しになる
     assert env.ptime.sleeps == []
     assert env.spawned == []
-    assert await env.repos.keyword_favorites.claim_product("k1", PID)
+    assert env.memory.claim("k1", PID)
 
 
 async def test_a_burst_does_nothing_while_the_master_switch_is_off() -> None:
@@ -66,7 +66,7 @@ async def test_a_new_arrival_in_a_burst_is_advanced_in_the_background() -> None:
     await burst_search(env.deps)
 
     assert len(env.spawned) == 1
-    assert await env.notes() == []
+    assert env.results() == []
 
 
 async def test_the_genre_check_in_a_burst_retries_every_200ms() -> None:
@@ -99,7 +99,7 @@ async def test_the_burst_advances_with_parallel_sessions_retrying_every_200ms() 
 
     await env.drain()
 
-    assert _only(await env.notes()).kind == "handoff_ready"
+    assert _only(env.results()).kind == "handoff_ready"
     assert env.site.logins() == 3  # 3本の競争（事前ログインなし → それぞれログイン）
     assert env.ptime.sleeps and all(s == 0.2 for s in env.ptime.sleeps)
 
@@ -112,7 +112,7 @@ async def test_prepared_sessions_are_used_instead_of_logging_in() -> None:
     await burst_search(env.deps)
     await env.drain()
 
-    assert _only(await env.notes()).kind == "handoff_ready"
+    assert _only(env.results()).kind == "handoff_ready"
     assert env.site.logins() == 3  # 進める時にはログインしない
 
 
@@ -153,3 +153,16 @@ async def test_closing_sessions_closes_every_unused_session() -> None:
     await burst_search(env.deps)
     await env.drain()
     assert env.site.logins() == 6  # 閉じた後は新しくログインする
+
+
+async def test_a_burst_and_its_advance_write_nothing_to_the_database() -> None:
+    env = await _env()
+    await prepare_sessions(env.deps)
+    before = await env.quiet_writes()
+
+    await burst_search(env.deps)
+    await env.drain()
+    await close_sessions(env.deps)
+
+    assert _only(env.results()).kind == "handoff_ready"
+    assert env.repos.writes.count == before

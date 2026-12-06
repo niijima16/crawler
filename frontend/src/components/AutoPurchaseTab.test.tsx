@@ -1,11 +1,12 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
-  NOTE_HANDOFF_FAILED,
-  NOTE_HANDOFF_READY,
   NOTE_NEW_ARRIVAL,
   NOTE_PURCHASED,
   NOTE_REJECTED,
+  RESULT_FAILED,
+  RESULT_READY,
+  RESULT_SKIPPED,
   STATUS,
 } from "../test-data";
 import { json, mockApi } from "../test-utils";
@@ -24,6 +25,7 @@ function setup(props: Partial<Parameters<typeof AutoPurchaseTab>[0]> = {}) {
       now={NOW}
       onChanged={onChanged}
       onOpenConfirmation={onOpenConfirmation}
+      keywordResults={[]}
       {...props}
     />,
   );
@@ -43,20 +45,36 @@ describe("AutoPurchaseTab", () => {
     expect(screen.getByText("自動: 新着: X の確認画面を開きました")).toBeInTheDocument();
   });
 
-  it("explains that the worker advances new arrivals and has no switch", () => {
+  it("explains that the monitor advances new arrivals on any tab and has no switch", () => {
     const { tab } = setup();
 
     expect(tab).toHaveTextContent("ワーカーが見つけしだい確認画面まで進めます");
-    expect(tab).toHaveTextContent("この画面を開いたままにしてください");
+    expect(tab).toHaveTextContent(
+      "ツールの画面を開いたままにしてください（どのタブでも動きます。21時は前面に置くと確実です）",
+    );
     expect(
       screen.queryByRole("switch", { name: "新着通知で自動で確認画面を開く" }),
     ).not.toBeInTheDocument();
   });
 
-  it("does not offer 確認画面を開く on handoff results", () => {
-    setup({ notifications: { unread: 2, items: [NOTE_HANDOFF_READY, NOTE_HANDOFF_FAILED] } });
+  it("lists the keyword results apart from the notifications, without buttons", () => {
+    const { tab } = setup({ keywordResults: [RESULT_READY, RESULT_FAILED, RESULT_SKIPPED] });
 
-    expect(screen.queryByRole("button", { name: "確認画面を開く" })).not.toBeInTheDocument();
+    const results = within(tab).getByRole("list", { name: "キーワードお気に入りの結果" });
+    expect(within(results).getAllByRole("listitem")).toHaveLength(3);
+    expect(results).toHaveTextContent("確認画面まで進めました: SD/豆本 新商品");
+    expect(results).toHaveTextContent("売り切れ");
+    expect(results).toHaveTextContent("価格上限を超えているためスキップ");
+    expect(within(results).queryByRole("button")).not.toBeInTheDocument();
+    expect(tab).toHaveTextContent("backend を再起動すると消えます");
+    expect(tab).toHaveTextContent("お気に入り（商品）の通知");
+  });
+
+  it("says there are no keyword results yet", () => {
+    const { tab } = setup();
+
+    expect(tab).toHaveTextContent("キーワードお気に入りの結果");
+    expect(tab).toHaveTextContent("まだありません");
   });
 
   it("shows the time until the nightly check, the worker and the order permission", () => {

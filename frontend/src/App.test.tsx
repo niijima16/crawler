@@ -9,16 +9,16 @@ import {
   keywordFavorite,
   MAME,
   METHODS,
-  NOTE_HANDOFF_FAILED,
-  NOTE_HANDOFF_READY,
   NOTE_NEW_ARRIVAL,
   NOTE_REJECTED,
   PREVIEW_RESULT,
+  RESULT_FAILED,
+  RESULT_READY,
   SOLD_OUT,
   STATUS,
 } from "./test-data";
 import { json, mockApi } from "./test-utils";
-import type { AppNotification, Favorite, Handoff } from "./types";
+import type { AppNotification, Favorite, Handoff, KeywordResult } from "./types";
 
 const user = userEvent.setup();
 
@@ -30,6 +30,7 @@ function api(extra: Routes = {}, accounts = [ACCOUNT]) {
     "GET /api/accounts": () => json(200, accounts),
     "GET /api/favorites": () => json(200, []),
     "GET /api/notifications": () => json(200, { unread: 0, items: [] }),
+    "GET /api/keyword-results": () => json(200, []),
     "GET /api/auto-purchase/status": () => json(200, STATUS),
     "GET /api/genres": () => json(200, GENRES),
     "GET /api/keyword-favorites": () => json(200, []),
@@ -637,18 +638,19 @@ describe("keyword favorites", () => {
   });
 });
 
-describe("handoffs prepared by the worker", () => {
+describe("handoffs prepared by the monitor", () => {
   const prepared = (id: string, createdAt: string, name: string, cookie: string) => ({
-    ...NOTE_HANDOFF_READY,
+    ...RESULT_READY,
     id,
     created_at: createdAt,
     message: `確認画面まで進めました: ${name}（2,200円）`,
-    handoff: { ...(NOTE_HANDOFF_READY.handoff as Handoff), cookie_value: cookie },
+    handoff: { ...(RESULT_READY.handoff as Handoff), cookie_value: cookie },
   });
-  const FIRST = prepared("n10", "2026-11-25T12:00:00Z", "一つ目", "sess-1");
-  const SECOND = prepared("n11", "2026-11-25T12:00:01Z", "二つ目", "sess-2");
+  const FIRST = prepared("r10", "2026-11-25T12:00:00Z", "一つ目", "sess-1");
+  const SECOND = prepared("r11", "2026-11-25T12:00:01Z", "二つ目", "sess-2");
 
   let items: AppNotification[] = [];
+  let results: KeywordResult[] = [];
   let events: CustomEvent[] = [];
   const listener = (event: Event) => events.push(event as CustomEvent);
 
@@ -657,10 +659,12 @@ describe("handoffs prepared by the worker", () => {
     FakeEventSource.last = null;
     vi.stubGlobal("EventSource", FakeEventSource);
     items = [];
+    results = [];
     events = [];
     window.addEventListener("pickup-handoff", listener);
     api({
       "GET /api/notifications": () => json(200, { unread: items.length, items }),
+      "GET /api/keyword-results": () => json(200, results),
     });
   });
 
@@ -674,13 +678,14 @@ describe("handoffs prepared by the worker", () => {
   const line = () => screen.getByRole("region", { name: "自動" });
   const cookies = () => events.map((event) => event.detail.cookieValue);
 
-  async function arrive(...notes: AppNotification[]) {
-    items = [...notes, ...items];
+  async function arrive(...added: KeywordResult[]) {
+    results = [...added, ...results];
     await tick();
   }
 
   async function openAutoTab() {
     await ready();
+    await tick(); // 最初の取得（記録だけ）を済ませる
     fireEvent.click(screen.getByRole("tab", { name: /自動/ }));
   }
 
@@ -695,6 +700,17 @@ describe("handoffs prepared by the worker", () => {
     expect(FakeEventSource.last).toBeNull(); // 画面からは確認画面へ進めない
   });
 
+  it("hands off on any tab, not only the auto tab", async () => {
+    document.documentElement.dataset.pickupExtension = "1";
+    await ready();
+    await tick();
+
+    await arrive(FIRST);
+
+    await waitFor(() => expect(cookies()).toEqual(["sess-1"]));
+    expect(screen.queryByRole("region", { name: "自動" })).toBeNull(); // 「商品を探す」のまま
+  });
+
   it("hands off every new one, oldest first, and never the same one twice", async () => {
     document.documentElement.dataset.pickupExtension = "1";
     await openAutoTab();
@@ -707,13 +723,14 @@ describe("handoffs prepared by the worker", () => {
     expect(line()).toHaveTextContent("自動: 二つ目（2,200円） の確認画面を開きました");
   });
 
-  it("also hands off an unread handoff that is already there when the page opens", async () => {
+  it("does not hand off what was already there when the page opens", async () => {
     document.documentElement.dataset.pickupExtension = "1";
-    items = [FIRST, { ...SECOND, read: true }];
+    results = [FIRST];
 
     await openAutoTab();
+    await tick();
 
-    await waitFor(() => expect(cookies()).toEqual(["sess-1"]));
+    expect(cookies()).toEqual([]);
   });
 
   it("says the confirmation could not be opened without the extension", async () => {
@@ -729,12 +746,13 @@ describe("handoffs prepared by the worker", () => {
     expect(cookies()).toEqual([]);
   });
 
-  it("does not hand off a failure", async () => {
+  it("does not hand off a failure but lists it", async () => {
     document.documentElement.dataset.pickupExtension = "1";
     await openAutoTab();
 
-    await arrive(NOTE_HANDOFF_FAILED);
+    await arrive(RESULT_FAILED);
 
+    await waitFor(() => expect(line()).toHaveTextContent("売り切れ"));
     expect(cookies()).toEqual([]);
     expect(line()).not.toHaveTextContent("自動:");
   });

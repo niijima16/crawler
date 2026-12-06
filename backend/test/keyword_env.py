@@ -6,11 +6,12 @@ from typing import Any
 
 from cryptography.fernet import Fernet
 
+from spider.application.keyword_results import KeywordMemory
 from spider.application.monitor import MonitorDeps, SessionPool
 from spider.application.preview import CheckoutParsers, PreviewConfig
 from spider.application.retry import PreviewRuntime
 from spider.domain.account import Account, Notification
-from spider.domain.keyword_favorite import KeywordFavorite
+from spider.domain.keyword_favorite import KeywordFavorite, KeywordResult
 from spider.infrastructure.history_parser import extract_orders
 from spider.infrastructure.product_parsers import (
     extract_breadcrumb_category_ids,
@@ -98,8 +99,9 @@ class KeywordEnv:
         self.ptime = FakeTime()
         self.assistant = RecordingAssistant()
         self.sessions = SessionPool()
+        self.memory = KeywordMemory()
         self.spawned: list[Coroutine[Any, Any, None]] = []
-        self.notes_at_spawn: list[int] = []  # spawn した時点の通知の件数
+        self.results_at_spawn: list[int] = []  # spawn した時点の結果の件数
         self._ids = 0
         self.deps = MonitorDeps(
             favorites=self.repos.favorites,
@@ -137,6 +139,7 @@ class KeywordEnv:
             consent_assistant=self.assistant,
             spawn=self._spawn,
             sessions=self.sessions,
+            keyword_memory=self.memory,
         )
 
     def _new_id(self) -> str:
@@ -144,7 +147,7 @@ class KeywordEnv:
         return f"n{self._ids}"
 
     def _spawn(self, coro: Coroutine[Any, Any, None]) -> None:
-        self.notes_at_spawn.append(len(self.repos.notifications._items))
+        self.results_at_spawn.append(len(self.memory.list()))
         self.spawned.append(coro)
 
     async def drain(self) -> None:
@@ -184,3 +187,11 @@ class KeywordEnv:
 
     async def notes(self) -> list[Notification]:
         return await self.repos.notifications.list_all()
+
+    def results(self) -> list[KeywordResult]:
+        return self.memory.list()
+
+    async def quiet_writes(self) -> int:
+        """ハートビートを記録済みにして、今の書き込み件数を返す（以降の書き込みを数えるため）。"""
+        await self.repos.settings.record_tick(NOW)
+        return self.repos.writes.count

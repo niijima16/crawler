@@ -4,7 +4,7 @@ from urllib.parse import urlencode
 
 from spider.application.ports import SiteClient
 from spider.application.use_cases import SITE
-from spider.domain.product import ProductSummary
+from spider.domain.product import ProductSummary, name_matches_keyword
 
 
 async def get_product(
@@ -34,7 +34,7 @@ async def search_products(
         client.get(f"{path}?{query}"),
         client.get(f"{path}?{query}&available=1"),
     )
-    return extract_results(everything, extract_ids(in_stock))
+    return _named_with(keyword, extract_results(everything, extract_ids(in_stock)))
 
 
 async def search_in_stock(
@@ -47,4 +47,9 @@ async def search_in_stock(
     """在庫ありだけの検索（1リクエスト）。監視では在庫なしを使わないため、これで足りる。"""
     query = urlencode({"keyword": keyword})
     page = await client.get(f"{SITE}/product-list/{category_id}?{query}&available=1")
-    return extract_results(page, extract_ids(page))
+    return _named_with(keyword, extract_results(page, extract_ids(page)))
+
+
+def _named_with(keyword: str, products: list[ProductSummary]) -> list[ProductSummary]:
+    """商品名にキーワードを含むものだけ（サイトの検索は関係の薄い商品も返すため）。"""
+    return [p for p in products if name_matches_keyword(p.name, keyword)]

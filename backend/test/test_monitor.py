@@ -13,6 +13,7 @@ from spider.domain.account import Account
 from spider.domain.favorite import Favorite
 from spider.infrastructure.history_parser import extract_orders
 from spider.infrastructure.product_parsers import (
+    extract_breadcrumb_category_ids,
     extract_confirm,
     extract_order_form,
     extract_payment_options,
@@ -90,6 +91,7 @@ class Env:
             keyword_favorites=self.repos.keyword_favorites,
             extract_search_results=extract_search_results,
             extract_product_ids=extract_product_ids,
+            extract_category_ids=extract_breadcrumb_category_ids,
             new_id=self._next_id,
         )
 

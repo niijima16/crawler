@@ -41,6 +41,15 @@ def _category_id(href: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def extract_breadcrumb_category_ids(html: str) -> set[int]:
+    """商品ページのパンくずにあるジャンル（product-list/{id}）の id。例: アイの商品は {1, 147}。"""
+    crumbs = parse_html(html).find(lambda n: n.tag == "ol" and n.has_class("breadcrumb_list"))
+    if crumbs is None:
+        return set()
+    ids = (_category_id(a.attrs.get("href", "")) for a in crumbs.find_all(lambda n: n.tag == "a"))
+    return {i for i in ids if i is not None}
+
+
 def extract_categories(html: str) -> list[Genre]:
     """カテゴリのドロップダウン（親カテゴリ > 子カテゴリ）から Genre の一覧を作る。
 

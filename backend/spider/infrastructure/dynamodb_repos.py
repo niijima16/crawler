@@ -459,6 +459,14 @@ class DynamoKeywordFavorites:
             raise
         return True
 
+    async def release_product(self, favorite_id: str, product_id: int) -> None:
+        await asyncio.to_thread(
+            self._table.update_item,
+            Key={"id": favorite_id},
+            UpdateExpression="DELETE seen_product_ids :p",
+            ExpressionAttributeValues={":p": {product_id}},
+        )
+
     async def bump_new_arrival(self, favorite_id: str) -> None:
         await asyncio.to_thread(
             self._table.update_item,

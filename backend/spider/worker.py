@@ -20,6 +20,7 @@ from spider.config import load_monitor_settings, load_preview_config
 from spider.infrastructure.history_parser import extract_orders
 from spider.infrastructure.http_client import HttpSiteClient
 from spider.infrastructure.product_parsers import (
+    extract_breadcrumb_category_ids,
     extract_confirm,
     extract_order_form,
     extract_payment_options,
@@ -62,12 +63,16 @@ class Scheduler:
             return ["tick"]
         return []
 
+    def retry_now(self) -> None:
+        """次の due で、60秒を待たずに tick を返す。"""
+        self._last_tick = None
+
 
 async def run(
     scheduler: Scheduler,
     *,
-    tick: Callable[[], Awaitable[None]],
-    nightly: Callable[[], Awaitable[None]],
+    tick: Callable[[], Awaitable[bool]],
+    nightly: Callable[[], Awaitable[bool]],
     clock: WallClock,
     sleep: Callable[[float], Awaitable[None]],
     stop: Callable[[], bool] = lambda: False,
@@ -75,7 +80,8 @@ async def run(
     while not stop():
         for action in scheduler.due(clock.now()):
             try:
-                await (tick if action == "tick" else nightly)()
+                if await (tick if action == "tick" else nightly)():
+                    scheduler.retry_now()  # 新着候補のジャンルを確かめられなかった
             except Exception:
                 log.exception(
                     "%s failed", action
@@ -115,6 +121,7 @@ def build_monitor_deps(
         keyword_favorites=store.keyword_favorites,
         extract_search_results=extract_search_results,
         extract_product_ids=extract_product_ids,
+        extract_category_ids=extract_breadcrumb_category_ids,
         new_id=new_id,
     )
     return deps, setup

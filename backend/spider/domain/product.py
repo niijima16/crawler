@@ -1,3 +1,4 @@
+import unicodedata
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -68,3 +69,13 @@ class PreviewStep(BaseModel):
     step: PreviewStepName
     status: PreviewStepStatus
     attempt: int = 0
+
+
+def _normalize(text: str) -> str:
+    """全角・半角（NFKC）と大文字・小文字をそろえる。"""
+    return unicodedata.normalize("NFKC", text).casefold()
+
+
+def name_matches_keyword(name: str, keyword: str) -> bool:
+    """商品名にキーワードを含むか（部分一致）。サイトの検索は関係の薄い商品も返すため、これで絞る。"""
+    return _normalize(keyword) in _normalize(name)

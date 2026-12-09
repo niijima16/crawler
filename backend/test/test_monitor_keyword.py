@@ -119,7 +119,7 @@ async def test_a_search_503_skips_this_round() -> None:
 
 
 async def test_products_of_another_genre_are_not_advanced() -> None:
-    site = KeywordSite(found=((PID, NAME, PRICE), (OTHER, "アイ", 5_000)), genres={OTHER: EYE})
+    site = KeywordSite(found=((PID, NAME, PRICE), (OTHER, "〇〇 アイ", 5_000)), genres={OTHER: EYE})
     env = await _env(site)
 
     await check_tick(env.deps)

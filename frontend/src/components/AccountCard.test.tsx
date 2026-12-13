@@ -40,7 +40,7 @@ describe("AccountCard", () => {
   it("lists the accounts with masked emails and marks the one in use", async () => {
     const { card, onSelect } = setup();
 
-    expect(card).toHaveTextContent("ログイン済み");
+    expect(card).toHaveTextContent("アカウント選択中");
     expect(card).toHaveTextContent("t***@dollyteria");
     expect(card).toHaveTextContent("s***@dollyteria");
     expect(card).not.toHaveTextContent("tester@dollyteria");

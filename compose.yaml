@@ -5,6 +5,8 @@ x-backend-env: &backend-env
   # 21時の夜間チェックだけ、混雑対策で速い再試行にする（夜間のみ・負荷に注意）
   NIGHTLY_PARALLELISM: ${NIGHTLY_PARALLELISM:-10}
   NIGHTLY_RETRY_INTERVAL_SECONDS: ${NIGHTLY_RETRY_INTERVAL_SECONDS:-0.1}
+  # 20:59 にキーワードお気に入りのアカウントごとにログインしておく本数（21時の競争もこの本数。上限50）
+  PRELOGIN_SESSIONS: ${PRELOGIN_SESSIONS:-50}
   # キーワードお気に入りのジャンル一覧をサイトから取得してキャッシュする秒数（既定1時間）
   CATEGORY_CACHE_TTL_SECONDS: ${CATEGORY_CACHE_TTL_SECONDS:-3600}
   # 注文確定は既定で無効。有効にするときだけ true にする（.env で上書き）

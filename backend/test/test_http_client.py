@@ -61,6 +61,27 @@ async def test_session_cookie_is_sent_on_later_requests() -> None:
     assert await client.get("https://www.dollyteria.com/sales-history") == "PHPSESSID=abc"
 
 
+async def test_a_member_page_with_the_logout_link_means_logged_in() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, text=_fixture("login_success.html"))
+
+    assert await HttpSiteClient(httpx.MockTransport(handler)).is_logged_in()
+    assert seen[0].method == "GET"
+    assert str(seen[0].url) == "https://www.dollyteria.com/sales-history"
+
+
+async def test_a_redirect_to_the_login_page_means_logged_out() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/sales-history":
+            return httpx.Response(302, headers={"Location": LOGIN_URL})
+        return httpx.Response(200, text=_fixture("login_failure.html"))
+
+    assert not await HttpSiteClient(httpx.MockTransport(handler)).is_logged_in()
+
+
 async def test_server_error_becomes_upstream_error() -> None:
     client = HttpSiteClient(httpx.MockTransport(lambda r: httpx.Response(503)))
 

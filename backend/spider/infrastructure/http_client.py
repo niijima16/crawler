@@ -3,7 +3,7 @@ from urllib.parse import urlparse
 import httpx
 
 from spider.application.ports import LoginFailed, UpstreamError
-from spider.application.use_cases import ProductNotFound
+from spider.application.use_cases import SALES_HISTORY_URL, ProductNotFound
 
 LOGIN_URL = "https://www.dollyteria.com/member-login"
 _LOGGED_IN_MARKER = "ログアウト"
@@ -26,6 +26,10 @@ class HttpSiteClient:
         )
         if _LOGGED_IN_MARKER not in text:
             raise LoginFailed
+
+    async def is_logged_in(self) -> bool:
+        # 会員ページは、ログインが切れているとログインページへリダイレクトされる
+        return _LOGGED_IN_MARKER in await self.get(SALES_HISTORY_URL)
 
     async def get(self, url: str) -> str:
         return await self._request("GET", url)

@@ -183,8 +183,8 @@ async def test_reaching_the_confirmation_starts_the_consent_assist_then_hands_of
     assert note.handoff is not None
     assert note.handoff.cookie_value == "sess-xyz"
     assert "sess-xyz" not in note.message
-    # 同意チェックの補助は、通知（＝画面が拡張に渡す）より先に始める
-    assert env.results_at_spawn == [0, 0]
+    # 同意チェックの補助は、通知（＝画面が拡張に渡す）より先に始める（進行・セッションの補充・補助）
+    assert env.results_at_spawn == [0, 0, 0]
     assert env.assistant.urls == [CONFIRM_URL]
 
 
@@ -194,7 +194,7 @@ async def test_the_tick_advances_with_one_session() -> None:
 
     await env.drain()
 
-    assert env.site.logins() == 1
+    assert env.site.logins() == 1 + 1  # 進める1本 + 使った後の補充1本
     assert env.site.requests("POST", CONFIRM_URL) == []  # 確定は送らない
 
 
@@ -212,7 +212,7 @@ async def test_the_tick_keeps_trying_a_busy_step_for_a_long_time() -> None:
     await env.drain()
 
     assert _only(env.results()).kind == "handoff_ready"
-    assert env.site.logins() == 1  # ログインからやり直していない
+    assert env.site.logins() == 1 + 1  # ログインからやり直していない（+ 使った後の補充1本）
 
 
 async def test_without_the_consent_assistant_the_handoff_still_happens() -> None:

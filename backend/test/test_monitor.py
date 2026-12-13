@@ -92,6 +92,7 @@ class Env:
             stale_purchasing_seconds=900.0,
             nightly_parallelism=nightly_parallelism,
             nightly_retry_interval_seconds=nightly_retry_interval_seconds,
+            prelogin_sessions=3,
             keyword_favorites=self.repos.keyword_favorites,
             extract_search_results=extract_search_results,
             extract_product_ids=extract_product_ids,

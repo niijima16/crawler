@@ -60,7 +60,7 @@ export function AccountCard({ accounts, selectedId, notice, onSelect, onAdded, o
     }
   }
 
-  const chip = loading ? "読み込み中…" : loggedIn ? "ログイン済み" : "未ログイン";
+  const chip = loading ? "読み込み中…" : loggedIn ? "アカウント選択中" : "未ログイン";
   return (
     <section className="card" aria-label="アカウント">
       <div className="ch">

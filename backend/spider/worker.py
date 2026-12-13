@@ -1,4 +1,4 @@
-"""監視ループ（1分ごとの監視と、毎晩21時〔JST〕の確認・連射・事前ログイン）。
+"""監視ループ（1分ごとの監視、2時間ごとのログインの確認、毎晩21時〔JST〕の確認・連射・事前ログイン）。
 
 backend のプロセスの中で動く（main.py が lifespan で始める）。キーワード監視の結果を
 同じプロセスのメモリで画面へ渡すため、別プロセスにはしない。AWS でも常駐1タスクを想定する。
@@ -14,6 +14,7 @@ from typing import Any, Literal, Protocol
 from spider.application.monitor import (
     MonitorDeps,
     burst_search,
+    check_sessions,
     check_tick,
     close_sessions,
     nightly_check,
@@ -29,12 +30,13 @@ from spider.application.schedule import (
 from spider.wiring import SystemClock
 
 TICK_INTERVAL = timedelta(seconds=60)
+SESSION_CHECK_INTERVAL = timedelta(hours=2)
 BURST_INTERVAL = timedelta(seconds=BURST_INTERVAL_SECONDS)
 LOOP_SECONDS = 0.1
 MAX_BURSTS_IN_FLIGHT = 25  # 投げっぱなしの連射が積み上がらないように（5秒ぶん）
 
 log = logging.getLogger("spider.worker")
-Action = Literal["tick", "nightly", "burst", "prepare", "close"]
+Action = Literal["tick", "nightly", "burst", "prepare", "close", "check"]
 
 
 class WallClock(Protocol):
@@ -51,6 +53,7 @@ class Scheduler:
     def __init__(self) -> None:
         self._last_tick: datetime | None = None
         self._last_burst: datetime | None = None
+        self._last_check: datetime | None = None
         self._nightly_day: date | None = None
         self._prepared_day: date | None = None
         self._closed_day: date | None = None
@@ -61,6 +64,7 @@ class Scheduler:
         actions: list[Action] = []
         if _at(day, PRELOGIN_AT) <= local < _at(day, BURST_START) and self._prepared_day != day:
             self._prepared_day = day
+            self._last_check = now  # 強制の確認が、2時間ごとの確認の代わり
             actions.append("prepare")
         in_burst = _at(day, BURST_START) <= local < _at(day, BURST_END)
         if in_burst and self._nightly_day != day:
@@ -76,6 +80,9 @@ class Scheduler:
         if local >= _at(day, BURST_END) and self._prepared_day == day and self._closed_day != day:
             self._closed_day = day
             actions.append("close")
+        if self._last_check is None or now - self._last_check >= SESSION_CHECK_INTERVAL:
+            self._last_check = now
+            actions.append("check")
         return actions
 
     def retry_now(self) -> None:
@@ -91,6 +98,7 @@ async def run(
     burst: Callable[[], Awaitable[None]],
     prepare: Callable[[], Awaitable[None]],
     close: Callable[[], Awaitable[None]],
+    check: Callable[[], Awaitable[None]],
     clock: WallClock,
     sleep: Callable[[float], Awaitable[None]],
     stop: Callable[[], bool] = lambda: False,
@@ -104,9 +112,13 @@ async def run(
                 if await tick():
                     scheduler.retry_now()  # 新着候補のジャンルを確かめられなかった
             else:
-                await {"nightly": nightly, "burst": burst, "prepare": prepare, "close": close}[
-                    action
-                ]()
+                await {
+                    "nightly": nightly,
+                    "burst": burst,
+                    "prepare": prepare,
+                    "close": close,
+                    "check": check,
+                }[action]()
         except Exception:
             log.exception("%s failed", action)  # 失敗してもループは続ける（資格情報は出力しない）
 
@@ -137,7 +149,10 @@ class Spawner:
 
 async def run_monitor(deps: MonitorDeps) -> None:
     """監視ループ。backend の起動時に始まり、終了時にキャンセルされる。"""
-    log.info("monitor started: tick every 60s, burst every 200ms from 20:59:59.5 to 21:05 JST")
+    log.info(
+        "monitor started: tick every 60s, login check every 2h,"
+        " burst every 200ms from 20:59:59.5 to 21:05 JST"
+    )
     await run(
         Scheduler(),
         tick=lambda: check_tick(deps),
@@ -145,6 +160,7 @@ async def run_monitor(deps: MonitorDeps) -> None:
         burst=lambda: burst_search(deps),
         prepare=lambda: prepare_sessions(deps),
         close=lambda: close_sessions(deps),
+        check=lambda: check_sessions(deps),
         clock=SystemClock(),
         sleep=asyncio.sleep,
     )

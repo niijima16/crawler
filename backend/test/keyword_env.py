@@ -77,6 +77,9 @@ class KeywordSite(FakeSite):
     def logins(self) -> int:
         return len(self.requests("LOGIN", "login"))
 
+    def checks(self) -> int:
+        return len(self.requests("CHECK", "logged-in?"))
+
 
 class RecordingAssistant:
     def __init__(self) -> None:
@@ -92,7 +95,9 @@ class FixedClock:
 
 
 class KeywordEnv:
-    def __init__(self, site: KeywordSite, *, nightly_parallelism: int = 3) -> None:
+    def __init__(
+        self, site: KeywordSite, *, nightly_parallelism: int = 3, prelogin_sessions: int = 3
+    ) -> None:
         self.site = site
         self.repos = MemoryRepos()
         self.box = FernetSecretBox(Fernet.generate_key().decode())
@@ -131,6 +136,7 @@ class KeywordEnv:
             stale_purchasing_seconds=900.0,
             nightly_parallelism=nightly_parallelism,
             nightly_retry_interval_seconds=0.1,
+            prelogin_sessions=prelogin_sessions,
             keyword_favorites=self.repos.keyword_favorites,
             extract_search_results=extract_search_results,
             extract_product_ids=extract_product_ids,

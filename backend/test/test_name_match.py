@@ -55,6 +55,9 @@ class PagesClient:
     def get_cookie(self, name: str) -> str | None:
         return None
 
+    async def is_logged_in(self) -> bool:
+        raise AssertionError("使わない")
+
     async def aclose(self) -> None: ...
 
 

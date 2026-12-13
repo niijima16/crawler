@@ -12,7 +12,7 @@ pytestmark = pytest.mark.anyio
 
 
 async def _env(site: KeywordSite | None = None) -> KeywordEnv:
-    env = KeywordEnv(site or KeywordSite(), nightly_parallelism=3)
+    env = KeywordEnv(site or KeywordSite(), prelogin_sessions=3)
     await env.account()
     await env.favorite()
     return env
@@ -100,7 +100,7 @@ async def test_the_burst_advances_with_parallel_sessions_retrying_every_200ms() 
     await env.drain()
 
     assert _only(env.results()).kind == "handoff_ready"
-    assert env.site.logins() == 3  # 3本の競争（事前ログインなし → それぞれログイン）
+    assert env.site.logins() == 3 + 1  # 3本の競争（事前ログインなし → それぞれログイン）+ 補充1本
     assert env.ptime.sleeps and all(s == 0.2 for s in env.ptime.sleeps)
 
 
@@ -113,7 +113,7 @@ async def test_prepared_sessions_are_used_instead_of_logging_in() -> None:
     await env.drain()
 
     assert _only(env.results()).kind == "handoff_ready"
-    assert env.site.logins() == 3  # 進める時にはログインしない
+    assert env.site.logins() == 3 + 3  # 進める時にはログインしない（使った3本を補うだけ）
 
 
 async def test_sessions_are_prepared_per_account_of_enabled_favorites() -> None:
@@ -142,17 +142,17 @@ async def test_a_login_failure_while_preparing_is_left_to_the_advance() -> None:
     assert all(c.closed for c in env.site.clients)
 
 
-async def test_closing_sessions_closes_every_unused_session() -> None:
+async def test_closing_sessions_keeps_one_session_per_account() -> None:
     env = await _env()
     await prepare_sessions(env.deps)
 
     await close_sessions(env.deps)
 
-    assert len(env.site.clients) == 3
-    assert all(c.closed for c in env.site.clients)
+    assert [c.closed for c in env.site.clients] == [False, True, True]
     await burst_search(env.deps)
     await env.drain()
-    assert env.site.logins() == 6  # 閉じた後は新しくログインする
+    # 残した1本 + 足りない2本をログインして競争し、使った後は1本だけ補う
+    assert env.site.logins() == 3 + 2 + 1
 
 
 async def test_a_burst_and_its_advance_write_nothing_to_the_database() -> None:

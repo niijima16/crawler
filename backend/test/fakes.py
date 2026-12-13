@@ -62,6 +62,7 @@ class FakeSite:
         self._history_before = html("sales_history.html")
         self._history_after = self._history_before.replace("96235", "96301", 1)
         self.hook = hook
+        self.expired: set[int] = set()  # ログインが切れたセッション（クライアントの番号）
 
     def factory(self) -> "FakeClient":
         client = FakeClient(self, len(self.clients))
@@ -106,6 +107,10 @@ class FakeClient:
 
     async def login(self, email: str, password: str) -> None:
         await self._enter("LOGIN", "login", {"email": email})
+
+    async def is_logged_in(self) -> bool:
+        await self._enter("CHECK", "logged-in?", None)
+        return self.index not in self._site.expired
 
     async def get(self, url: str) -> str:
         await self._enter("GET", url, None)

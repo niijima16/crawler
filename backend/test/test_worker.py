@@ -22,7 +22,7 @@ def test_the_first_call_runs_a_tick_and_then_one_per_minute() -> None:
     scheduler = Scheduler()
     start = _jst(12)
 
-    assert scheduler.due(start) == ["tick"]
+    assert scheduler.due(start) == ["tick", "check"]
     assert scheduler.due(start + timedelta(seconds=30)) == []
     assert scheduler.due(start + timedelta(seconds=60)) == ["tick"]
     assert scheduler.due(start + timedelta(seconds=90)) == []
@@ -76,6 +76,24 @@ def test_prepared_sessions_are_closed_once_at_five_past_nine() -> None:
     assert "close" not in scheduler.due(_jst(21, 6))
 
 
+def test_sessions_are_checked_on_the_first_call_and_every_two_hours() -> None:
+    scheduler = Scheduler()
+
+    assert "check" in scheduler.due(_jst(12))
+    assert "check" not in scheduler.due(_jst(13, 59, 59))
+    assert "check" in scheduler.due(_jst(14))
+    assert "check" not in scheduler.due(_jst(14, 1))
+
+
+def test_preparing_restarts_the_two_hour_check_clock() -> None:
+    scheduler = Scheduler()
+    scheduler.due(_jst(19, 30))  # 初回の check
+
+    assert set(scheduler.due(_jst(20, 59))) == {"prepare", "tick"}  # 強制の確認が check の代わり
+    assert "check" not in scheduler.due(_jst(21, 30))  # 19:30 から2時間たっても、まだ
+    assert "check" in scheduler.due(_jst(22, 59))
+
+
 def test_nothing_is_closed_when_nothing_was_prepared() -> None:
     scheduler = Scheduler()
 
@@ -93,7 +111,7 @@ def test_the_nightly_check_runs_once_a_day() -> None:
 def test_a_late_start_does_not_catch_up_on_a_missed_nightly_check() -> None:
     scheduler = Scheduler()
 
-    assert scheduler.due(_jst(21, 30)) == ["tick"]
+    assert scheduler.due(_jst(21, 30)) == ["tick", "check"]
     assert scheduler.due(_jst(22, 0)) == ["tick"]
 
 
@@ -145,6 +163,7 @@ class _Loop:
         burst: Call | None = None,
         prepare: Call | None = None,
         close: Call | None = None,
+        check: Call | None = None,
     ) -> None:
         await run(
             Scheduler(),
@@ -153,6 +172,7 @@ class _Loop:
             burst=burst or self.action("burst"),
             prepare=prepare or self.action("prepare"),
             close=close or self.action("close"),
+            check=check or self.action("check"),
             clock=self,
             sleep=self.sleep,
             stop=self.stop,
@@ -182,6 +202,14 @@ async def test_the_loop_runs_the_due_actions_and_survives_errors() -> None:
     assert loop.count("close") == 0  # 21:02:30 で終わるので、まだ
 
 
+async def test_the_loop_checks_the_sessions_when_it_starts() -> None:
+    loop = _Loop(_jst(12), step=0.1, rounds=3)
+
+    await loop.run()
+
+    assert loop.count("check") == 1
+
+
 async def test_the_loop_wakes_up_every_100ms() -> None:
     sleeps: list[float] = []
     loop = _Loop(_jst(12), step=0.1, rounds=3)
@@ -197,6 +225,7 @@ async def test_the_loop_wakes_up_every_100ms() -> None:
         burst=loop.action("burst"),
         prepare=loop.action("prepare"),
         close=loop.action("close"),
+        check=loop.action("check"),
         clock=loop,
         sleep=sleep,
         stop=loop.stop,

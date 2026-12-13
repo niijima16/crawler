@@ -43,6 +43,7 @@ def load_preview_config(env: Mapping[str, str]) -> PreviewConfig:
 
 
 NIGHTLY_MAX_PARALLELISM = 10
+PRELOGIN_MAX_SESSIONS = 50
 
 
 class MonitorSettings(NamedTuple):
@@ -50,6 +51,7 @@ class MonitorSettings(NamedTuple):
     stale_purchasing_seconds: float
     nightly_parallelism: int
     nightly_retry_interval_seconds: float
+    prelogin_sessions: int  # 20:59 に用意する本数（21時のキーワードの競争もこの本数）
 
 
 def load_monitor_settings(env: Mapping[str, str]) -> MonitorSettings:
@@ -62,6 +64,7 @@ def load_monitor_settings(env: Mapping[str, str]) -> MonitorSettings:
         nightly_retry_interval_seconds=_bounded(
             env, "NIGHTLY_RETRY_INTERVAL_SECONDS", 0.1, 0.05, 8
         ),
+        prelogin_sessions=int(_bounded(env, "PRELOGIN_SESSIONS", 50, 1, PRELOGIN_MAX_SESSIONS)),
     )
 
 

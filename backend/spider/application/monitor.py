@@ -53,22 +53,29 @@ log = logging.getLogger(__name__)
 
 
 class SessionPool:
-    """21時に使う、アカウントごとのログイン済みセッション（事前ログイン）。"""
+    """アカウントごとのログイン済みセッション（メモリだけ）。
+
+    本数は普段1本、20:59〜21:05 は事前ログインの本数。
+    """
 
     def __init__(self) -> None:
         self._by_account: dict[str, list[SiteClient]] = {}
+        self.size = 1
+        self.lock = asyncio.Lock()  # 確認と補充を重ねない（本数を超えないように）
 
     def add(self, account_id: str, client: SiteClient) -> None:
         self._by_account.setdefault(account_id, []).append(client)
 
-    def take(self, account_id: str) -> list[SiteClient]:
-        """そのアカウントのセッションの一覧（使う側が取り出す。残りはプールに残る）。"""
-        return self._by_account.setdefault(account_id, [])
+    def take(self, account_id: str, count: int | None = None) -> list[SiteClient]:
+        """そのアカウントのセッションを最大 count 本（省略時は全部）取り出す（プールから外す）。"""
+        clients = self._by_account.pop(account_id, [])
+        taken = clients if count is None else clients[:count]
+        if rest := clients[len(taken) :]:
+            self._by_account[account_id] = rest
+        return taken
 
-    def drain(self) -> list[SiteClient]:
-        clients = [c for cs in self._by_account.values() for c in cs]
-        self._by_account.clear()
-        return clients
+    def accounts(self) -> set[str]:
+        return set(self._by_account)
 
 
 class MonitorDeps(NamedTuple):
@@ -87,6 +94,7 @@ class MonitorDeps(NamedTuple):
     stale_purchasing_seconds: float
     nightly_parallelism: int
     nightly_retry_interval_seconds: float
+    prelogin_sessions: int  # 20:59 に用意する本数（21時のキーワードの競争もこの本数）
     keyword_favorites: KeywordFavoriteRepository
     extract_search_results: Callable[[str, set[int]], list[ProductSummary]]
     extract_product_ids: Callable[[str], set[int]]
@@ -520,13 +528,13 @@ async def _reach_confirmation(
     config = deps.preview_config._replace(deadline_seconds=AUTO_HANDOFF_DEADLINE_SECONDS)
     retry_delay: Callable[[int, Callable[[], float]], float]
     if nightly:
-        config = config._replace(parallelism=deps.nightly_parallelism)
+        config = config._replace(parallelism=deps.prelogin_sessions)
         retry_delay = _every_burst_interval
-        prelogged: list[SiteClient] | None = deps.sessions.take(favorite.account_id)
     else:
         config = config._replace(parallelism=1)
         retry_delay = jitter_delay(AUTO_HANDOFF_MAX_DELAY_SECONDS)
-        prelogged = None
+    prelogged = deps.sessions.take(favorite.account_id, config.parallelism)
+    deps.spawn(_keep_sessions(deps, check=False))  # 使った分を、待たずに補う
     result = await store_pickup_preview(
         client_factory=deps.client_factory,
         parsers=deps.checkout_parsers,
@@ -545,15 +553,68 @@ async def _reach_confirmation(
     return result.handoff
 
 
+async def check_sessions(deps: MonitorDeps) -> None:
+    """起動時と2時間ごとに、ログイン済みのセッションを確かめ、切れたものを作り直す。"""
+    await _keep_sessions(deps, check=True)
+
+
 async def prepare_sessions(deps: MonitorDeps) -> None:
-    """21時の少し前に、有効なキーワードお気に入りのアカウントごとにログインしておく。"""
-    if not await deps.settings.auto_purchase_enabled():
-        return
-    account_ids = {f.account_id for f in await deps.keyword_favorites.list_enabled()}
-    await asyncio.gather(*(_prepare_account(deps, account_id) for account_id in account_ids))
+    """21時の少し前に強制で確かめ、事前ログインの本数まで増やす。"""
+    deps.sessions.size = deps.prelogin_sessions
+    await _keep_sessions(deps, check=True)
 
 
-async def _prepare_account(deps: MonitorDeps, account_id: str) -> None:
+async def close_sessions(deps: MonitorDeps) -> None:
+    """21時の連射が終わったら、アカウントごとに1本だけ残して閉じる（普段の本数に戻す）。"""
+    pool = deps.sessions
+    async with pool.lock:
+        pool.size = 1
+        for account_id in pool.accounts():
+            kept, *extra = pool.take(account_id)
+            pool.add(account_id, kept)
+            for client in extra:
+                await client.aclose()
+
+
+async def _keep_sessions(deps: MonitorDeps, *, check: bool) -> None:
+    """有効なキーワードお気に入りのアカウントごとに、今の本数のログイン済みセッションを保つ。
+
+    check: 今あるセッションのログイン状態を確かめる。
+    補充のときは確かめず、足りない分だけログインする。
+    """
+    pool = deps.sessions
+    async with pool.lock:
+        account_ids: set[str] = set()
+        if await deps.settings.auto_purchase_enabled():
+            account_ids = {f.account_id for f in await deps.keyword_favorites.list_enabled()}
+        for account_id in pool.accounts() - account_ids:
+            for client in pool.take(account_id):
+                await client.aclose()
+        await asyncio.gather(*(_keep_account(deps, a, check) for a in account_ids))
+
+
+async def _keep_account(deps: MonitorDeps, account_id: str, check: bool) -> None:
+    sessions = deps.sessions.take(account_id)
+    if check:
+        alive = await asyncio.gather(*(_still_logged_in(c) for c in sessions))
+        for client, ok in zip(sessions, alive, strict=True):
+            if not ok:
+                await client.aclose()
+        sessions = [c for c, ok in zip(sessions, alive, strict=True) if ok]
+    for client in sessions:
+        deps.sessions.add(account_id, client)
+    if (missing := deps.sessions.size - len(sessions)) > 0:
+        await _prepare_account(deps, account_id, missing)
+
+
+async def _still_logged_in(client: SiteClient) -> bool:
+    try:
+        return await client.is_logged_in()
+    except UpstreamError:
+        return True  # 混雑などで確かめられない。切れたとは見なさない
+
+
+async def _prepare_account(deps: MonitorDeps, account_id: str, count: int) -> None:
     found = await deps.accounts.get_with_secret(account_id)
     if found is None:
         return
@@ -577,13 +638,7 @@ async def _prepare_account(deps: MonitorDeps, account_id: str) -> None:
             return
         deps.sessions.add(account_id, client)
 
-    await asyncio.gather(*(login() for _ in range(deps.nightly_parallelism)))
-
-
-async def close_sessions(deps: MonitorDeps) -> None:
-    """21時の連射が終わったら、使わなかったログイン済みのセッションを閉じる。"""
-    for client in deps.sessions.drain():
-        await client.aclose()
+    await asyncio.gather(*(login() for _ in range(count)))
 
 
 def _record_result(

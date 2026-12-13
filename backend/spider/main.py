@@ -79,6 +79,7 @@ _monitor = MonitorDeps(
     stale_purchasing_seconds=_monitor_settings.stale_purchasing_seconds,
     nightly_parallelism=_monitor_settings.nightly_parallelism,
     nightly_retry_interval_seconds=_monitor_settings.nightly_retry_interval_seconds,
+    prelogin_sessions=_monitor_settings.prelogin_sessions,
     keyword_favorites=_store.keyword_favorites,
     extract_search_results=extract_search_results,
     extract_product_ids=extract_product_ids,
